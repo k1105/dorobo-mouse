@@ -742,6 +742,10 @@ body,
 .seg-row .seg:disabled {
   cursor: default;
 }
+/* 「くわしい設定」内（ダウト条件）は、ラウンド数のボタンと同じく左寄せ */
+.room-settings .seg-row {
+  justify-content: flex-start;
+}
 
 /* ステージ選択と開始（右） */
 .side-col {

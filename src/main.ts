@@ -104,6 +104,7 @@ async function boot(): Promise<void> {
     if (phase.set) carry.set = phase.set;
     if (phase.sets) carry.sets = phase.sets;
     if (phase.stages) carry.stages = phase.stages;
+    if (phase.doubtRule) carry.doubtRule = phase.doubtRule;
     if (phase.results) carry.results = phase.results;
     if (phase.firstMice) carry.firstMice = phase.firstMice;
     if (phase.logId) carry.logId = phase.logId;

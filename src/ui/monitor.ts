@@ -515,7 +515,9 @@ export class LogMonitor {
       case 'caught':
         return `${by} のダウト成功！ ${this.playerName(ev.mouseId)} が退場`;
       case 'miss':
-        return `${by} のダウト失敗（一般客）`;
+        return ev.mouseId
+          ? `${by} のダウト失敗（${this.playerName(ev.mouseId)} は盗んでいなかった）`
+          : `${by} のダウト失敗（一般客）`;
     }
   }
 
@@ -750,6 +752,11 @@ export class LogMonitor {
           ctx.fillStyle = '#43a047';
           ctx.fillText(`+${pt(ev.value)}`, x, y - 12);
         }
+      } else if (ev.type === 'miss' && ev.mouseId) {
+        // 盗んでいなかったプレイヤーへの空振り
+        const p = this.posAt(ev.mouseId, et);
+        if (!p) continue;
+        this.cross(tx(p.x, p.f), tz(p.z, p.f), fresh ? 7 : 5, 'rgba(200, 200, 210, 0.9)');
       } else if (ev.type === 'miss') {
         const npc = this.world.npcs[ev.npcIdx];
         if (!npc) continue;

@@ -35,6 +35,23 @@ export const TEAM_COLORS: Record<Team, string> = {
 /** ロビーで選ぶ先攻（どちらのチームが第1ターンにまんびきするか）。random は START 時に決める */
 export type FirstPick = Team | 'random';
 
+/**
+ * ダウトの成立条件。
+ * player: 一般客でなければ（プレイヤーなら）成功 /
+ * thief: プレイヤーが盗みの最中、または商品を持っているときだけ成功（それ以外は空振り）
+ */
+export type DoubtRule = 'player' | 'thief';
+
+export const DOUBT_RULE_LABELS: Record<DoubtRule, string> = {
+  player: 'プレイヤーなら成功',
+  thief: '盗んでいたら成功',
+};
+
+/** 外から来た値（ルーム・phase）をダウト条件に整える。未指定・不正な値は player（従来のルール） */
+export function toDoubtRule(v: unknown): DoubtRule {
+  return v === 'thief' ? 'thief' : 'player';
+}
+
 export function otherTeam(team: Team): Team {
   return team === 'A' ? 'B' : 'A';
 }
@@ -85,6 +102,8 @@ export interface MatchConfig {
    * ホストのブラウザにしか無いので、ルームに書いて全員に配る
    */
   custom?: Record<string, unknown>;
+  /** ダウトの成立条件。未指定なら player */
+  doubtRule?: DoubtRule;
 }
 
 /** 各セットの勝敗から獲得セット数を数える（同点は両者に入れない） */
@@ -118,6 +137,8 @@ export interface PhaseState {
   sets?: number;
   /** セットごとのステージID（ルーム作成時の設定を持ち回る） */
   stages?: string[];
+  /** ダウトの成立条件（START 時の設定を持ち回る）。未指定なら player */
+  doubtRule?: DoubtRule;
   /** 終了したセットの結果（進行中のセットは含まない） */
   results?: SetResult[];
   /** 現在のセットのステージID（game/stages.ts）。未指定ならスタンダード */
@@ -172,7 +193,11 @@ export type GameEvent =
   | ({ type: 'steal'; spotIdx: number } & EventBase)
   /** valueは持ち出した商品の合計ポイント。この値がチームスコアに加算される */
   | ({ type: 'escape'; value: number } & EventBase)
-  | ({ type: 'miss'; npcIdx: number } & EventBase)
+  /**
+   * ダウトの空振り。一般客をクリックしたときは npcIdx がその番号。
+   * ダウト条件 thief で「盗んでいないプレイヤー」をクリックしたときは npcIdx = -1、mouseId がそのプレイヤー
+   */
+  | ({ type: 'miss'; npcIdx: number; mouseId?: string } & EventBase)
   | ({ type: 'caught'; mouseId: string } & EventBase);
 
 // ---- 移動ログ（後から再生するための記録） ----

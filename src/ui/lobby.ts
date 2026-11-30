@@ -1,7 +1,16 @@
 import * as THREE from 'three';
 import type { NetAdapter } from '../net';
-import type { FirstPick, LogMeta, MatchConfig, PhaseState, PlayerInfo, Role, Team } from '../types';
-import { isMouseInRound, isStalePhase, rolesOfTeam, TEAM_LABELS, TEAM_NAMES, teamOf } from '../types';
+import type { DoubtRule, FirstPick, LogMeta, MatchConfig, PhaseState, PlayerInfo, Role, Team } from '../types';
+import {
+  DOUBT_RULE_LABELS,
+  isMouseInRound,
+  isStalePhase,
+  rolesOfTeam,
+  TEAM_LABELS,
+  TEAM_NAMES,
+  teamOf,
+  toDoubtRule,
+} from '../types';
 import { AVATAR_PALETTE, CONFIG } from '../config';
 import { DEFAULT_STAGE_ID, getStage, STAGES } from '../game/stages';
 import { BUNDLED_STAGES } from '../game/bundledStages';
@@ -55,7 +64,20 @@ function newAddress(): string {
 
 /** 入力された住所を Firebase のキーに使える形にする（. # $ [ ] / は使えない） */
 function normalizeAddress(s: string): string {
-  return s.trim().toUpperCase().replace(/[.#$[\]/\s]/g, '');
+  return formatAddress(s).trim().toUpperCase().replace(/[.#$[\]/\s]/g, '');
+}
+
+/**
+ * 入力中の住所を整える。全角の数字・ハイフンは半角にし、数字だけなら2桁ごとにハイフンを入れて XX-XX-XX にする
+ * （ハイフンを打たなくてよい。打っても同じ結果になる）。数字以外を含む住所はそのまま返す
+ */
+function formatAddress(s: string): string {
+  const half = s
+    .replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
+    .replace(/[‐－―ー−]/g, '-');
+  const digits = half.replace(/[-\s]/g, '');
+  if (!/^\d*$/.test(digits)) return half;
+  return (digits.slice(0, 6).match(/\d{1,2}/g) ?? []).join('-');
 }
 
 /**
@@ -268,8 +290,8 @@ export class Lobby {
             <div class="room-list" id="room-list"></div>
           </div>
           <div class="panel address-panel">
-            <h3 class="section-title">住所を知っている <small>仲間から聞いた住所を入力</small></h3>
-            <label>エリアの住所 <input id="in-room" maxlength="8" placeholder="XX-XX-XX" /></label>
+            <h3 class="section-title">住所を知っている <small>数字だけ打てばOK</small></h3>
+            <label>エリアの住所 <input id="in-room" maxlength="8" placeholder="例: 808296" autocomplete="off" /></label>
             <button class="btn big" id="btn-join">このエリアに参加する</button>
             <div class="address-or">または</div>
             <button class="btn big accent" id="btn-new">新たな住所をゲットする！</button>
@@ -329,7 +351,32 @@ export class Lobby {
       if (!this.isActiveRoom(code)) this.net.set(`rooms/${code}/first`, 'random' satisfies FirstPick);
       this.join(code);
     };
+    // 数字を打つだけで XX-XX-XX になるように、入力のたびに整える（カーソルは「何文字目の数字の後ろか」で元の位置に戻す）
+    const reformat = () => {
+      const before = input.value;
+      const after = formatAddress(before);
+      if (after === before) return;
+      const caret = input.selectionStart ?? before.length;
+      const count = (t: string) => t.replace(/[-\s‐－―ー−]/g, '').length;
+      const n = count(before.slice(0, caret));
+      let pos = 0;
+      while (pos < after.length && count(after.slice(0, pos)) < n) pos++;
+      input.value = after;
+      input.setSelectionRange(pos, pos);
+    };
+    input.oninput = (e) => {
+      // 日本語入力の変換中は触らない（確定したときに整える）
+      if (!(e as InputEvent).isComposing) reformat();
+    };
+    input.addEventListener('compositionend', reformat);
     input.onkeydown = (e) => {
+      if (e.isComposing) return;
+      // ハイフンは自動で入れ直されるので、ハイフンを消そうとしたら隣の数字を消す（カーソルをハイフンの向こうへ動かしてから消させる）
+      const a = input.selectionStart;
+      if (a !== null && a === input.selectionEnd) {
+        if (e.key === 'Backspace' && input.value[a - 1] === '-') input.setSelectionRange(a - 1, a - 1);
+        else if (e.key === 'Delete' && input.value[a] === '-') input.setSelectionRange(a + 1, a + 1);
+      }
       if (e.key === 'Enter') joinTyped();
     };
     modal.onkeydown = (e) => {
@@ -382,9 +429,9 @@ export class Lobby {
    * 試合構成（ラウンド数とステージ）を書き換える。ホストだけが、ロビーの「くわしい設定」から呼ぶ。
    * 自作ステージは作成者のブラウザにしか無いので、データごとエリアに書いて全員に配る
    */
-  private setMatch(sets: number, stages: string[]): void {
+  private setMatch(sets: number, stages: string[], doubtRule: DoubtRule = toDoubtRule(this.match.doubtRule)): void {
     if (!this.room || !this.isHost()) return;
-    const match: MatchConfig = { sets, stages };
+    const match: MatchConfig = { sets, stages, doubtRule };
     const custom: Record<string, unknown> = {};
     for (const id of stages) {
       const local = this.customStages.find((st) => st.id === id);
@@ -477,7 +524,7 @@ export class Lobby {
         const stages = Array.isArray(m?.stages) ? m.stages.map((id) => getStage(id).id) : [];
         const sets = Math.max(1, Math.floor(Number(m?.sets) || stages.length || 1));
         while (stages.length < sets) stages.push(stages[stages.length - 1] ?? DEFAULT_STAGE_ID);
-        this.match = { sets, stages: stages.slice(0, sets) };
+        this.match = { sets, stages: stages.slice(0, sets), doubtRule: toDoubtRule(m?.doubtRule) };
         this.matchLoaded = true;
         this.render();
         this.onUpdate?.(room, this.players, this.phase);
@@ -642,6 +689,7 @@ export class Lobby {
     // ラウンド数とステージ。変更できるのはホストだけ（試合中は不可）。ほかの人には今の設定を表示するだけ
     const canEdit = isHost && !busy;
     const stageNames = [...new Set(this.match.stages.map((id) => getStage(id).name))];
+    const doubtRule = toDoubtRule(this.match.doubtRule);
     const settingsNote = canEdit
       ? '🛠 は自作ステージ。タイトル画面の「ステージエディタ」で作ったものがここに出ます'
       : isHost
@@ -656,6 +704,19 @@ export class Lobby {
                   `<button class="seg ${n === this.match.sets ? 'selected' : ''}" data-sets="${n}" ${
                     canEdit ? '' : 'disabled'
                   }>${n}</button>`,
+              )
+              .join('')}</div>
+            <h3 class="section-title">ダウト条件 <small>${
+              doubtRule === 'thief'
+                ? '盗みの最中か、商品を持っているプレイヤーだけダウト成功（それ以外は空振り）'
+                : '一般客でなければ（プレイヤーなら）ダウト成功'
+            }</small></h3>
+            <div class="seg-row">${(Object.keys(DOUBT_RULE_LABELS) as DoubtRule[])
+              .map(
+                (r) =>
+                  `<button class="seg ${r === doubtRule ? 'selected' : ''}" data-doubt-rule="${r}" ${
+                    canEdit ? '' : 'disabled'
+                  }>${DOUBT_RULE_LABELS[r]}</button>`,
               )
               .join('')}</div>
             <h3 class="section-title">ラウンドごとのステージ</h3>
@@ -692,7 +753,7 @@ export class Lobby {
           </div>
           <div class="create-details room-settings ${this.settingsOpen ? 'open' : ''}">
             <button class="settings-toggle" id="btn-settings" aria-expanded="${this.settingsOpen}">
-              ${this.settingsOpen ? '▾' : '▸'} くわしい設定 <small>${this.match.sets}ラウンド・${esc(stageNames.join(' / '))}${
+              ${this.settingsOpen ? '▾' : '▸'} くわしい設定 <small>${this.match.sets}ラウンド・${esc(stageNames.join(' / '))}・ダウト: ${DOUBT_RULE_LABELS[doubtRule]}${
                 isHost ? '' : '（ホストが決めます）'
               }</small>
             </button>${settingsBody}
@@ -719,7 +780,7 @@ export class Lobby {
           <p>🏪 高額商品を盗みたい <b>${SIDE_MICE}</b> VS それを防ぎたい <b>${SIDE_WATCH}</b>。TEAM PINK と TEAM BLUE の2チーム（各2匹）で、攻守を入れ替えながら戦う</p>
           <p>⏱ 1ターン ${CONFIG.roundTimeSec}秒。第1ターンと第2ターンで攻守を交代し、それを1ラウンドとする（ラウンド数とステージは、ホストがロビーの「くわしい設定」で決める）。各ターンの前に ${CONFIG.planningSec}秒の作戦会議タイム（棚ごとのポイントが載った店内マップを見ながら相談）</p>
           <p>🐭 ${SIDE_MICE}: 一般客に変装して店内へ（変装の色はランダム。一般客も同じ色のどれか）。WASD or 矢印キーで移動。好きな商品棚の近くで「盗む」ボタンを押し続け、${CONFIG.stealTimeSec}秒とどまると盗み成功（ボタンを離すと中断。その間は目立つ！）。出口から持ち出すとその商品のポイントが確定。ただし店の外に出たらそのターンには戻れない（欲張って盗み続けるか、早めに持ち出すかの駆け引き）</p>
-          <p>📹 ${SIDE_WATCH}: 画面左上のカメラマップでカメラ番号をクリック（or 数字キー）して ONLINE⇔OFFLINE 切替（同時 ${CONFIG.maxViewCams}台まで。映像は4分割した画面の残り3区画のモニタに表示）。映像内の怪しいネズミをクリックで「ダウト」（1ターン各 ${CONFIG.doubtsPerRound}回まで）。的中したネズミはポイントを没収されて退場（以降は店内全体を俯瞰で観戦）、一般客なら空振り。ターンは時間切れ、または ${SIDE_MICE} 全員の退場で終了</p>
+          <p>📹 ${SIDE_WATCH}: 画面左上のカメラマップでカメラ番号をクリック（or 数字キー）して ONLINE⇔OFFLINE 切替（同時 ${CONFIG.maxViewCams}台まで。映像は4分割した画面の残り3区画のモニタに表示）。映像内の怪しいネズミをクリックで「ダウト」（1ターン各 ${CONFIG.doubtsPerRound}回まで）。的中したネズミはポイントを没収されて退場（以降は店内全体を俯瞰で観戦）、一般客なら空振り。ダウト条件が「${DOUBT_RULE_LABELS.thief}」のときは、盗みの最中か商品を持っているネズミだけ的中になり、何も盗んでいないネズミは空振り扱い（ホストがロビーの「くわしい設定」で決める）。ターンは時間切れ、または ${SIDE_MICE} 全員の退場で終了</p>
           <p>💡 ONLINE のカメラは球体が赤く発光し、視野に入っている床が明るくなる（${SIDE_MICE} からも「みられている場所」が分かる）。カメラマップには自分が ON にしたカメラの視野（赤）・相方が ON にしたカメラの視野（青）と死角が表示される（Mキーで表示/非表示）。${SIDE_MICE} は同じマップが左下に常時表示され、自分の位置が分かる。仲間の頭上には名前が出る（監視カメラには映らない）</p>
           <p>🏬 「2フロア」ステージでは東側のスロープで2Fへ上がれる（一般客も行き来する）。出口は1Fのみ。カメラマップは1F・2Fが横に並ぶ</p>
           <p>🏆 ラウンドごとに合計ポイントの多いチームがそのラウンドを獲得。獲得ラウンド数の多いチームの勝ち（同数なら合計ポイント、それも同じなら引き分け）</p>
@@ -756,6 +817,9 @@ export class Lobby {
           this.setMatch(sets, stages);
         };
       });
+      this.root.querySelectorAll<HTMLButtonElement>('[data-doubt-rule]').forEach((b) => {
+        b.onclick = () => this.setMatch(this.match.sets, this.match.stages, toDoubtRule(b.dataset.doubtRule));
+      });
       this.root.querySelectorAll<HTMLButtonElement>('.stage-pick').forEach((b) => {
         b.onclick = () => {
           const stages = [...this.match.stages];
@@ -791,6 +855,7 @@ export class Lobby {
         set: 1,
         sets: this.match.sets,
         stages: this.match.stages,
+        doubtRule: toDoubtRule(this.match.doubtRule),
         results: [],
         firstMice,
         seed: Math.floor(Math.random() * 2 ** 31),

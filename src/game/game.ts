@@ -1,8 +1,8 @@
 import * as THREE from 'three';
 import { AVATAR_PALETTE, CONFIG, COLORS } from '../config';
 import type { NetAdapter } from '../net';
-import type { GameEvent, LogPlayer, PhaseState, PlayerInfo, PosMsg, Role, Round, SetResult, Team } from '../types';
-import { isMouseInRound, logTurnKey, miceTeamOf, setsWon, teamOf, TEAM_LABELS } from '../types';
+import type { DoubtRule, GameEvent, LogPlayer, PhaseState, PlayerInfo, PosMsg, Role, Round, SetResult, Team } from '../types';
+import { isMouseInRound, logTurnKey, miceTeamOf, setsWon, teamOf, TEAM_LABELS, toDoubtRule } from '../types';
 import { TurnLogger } from './logger';
 import { pt, roundLabel, sideLabel, SIDE_MICE, turnLabel } from '../ui/text';
 import { mulberry32 } from './rng';
@@ -47,6 +47,8 @@ interface RemoteAvatar {
   sy: number;
   /** ダウトされて姿を消す（退場する）までの時刻(performance.now)。この間は再ダウトの対象外 */
   caughtUntil: number;
+  /** ダウトの空振り（ダウト条件 thief で盗んでいなかった）で赤く光らせる終了時刻(performance.now)。0なら光っていない */
+  flashUntil: number;
 }
 
 /**
@@ -117,6 +119,10 @@ export class Game {
   private scoreA = 0;
   private scoreB = 0;
   private myDoubtsUsed = 0;
+  /** ダウトの成立条件（phase から。thief なら盗み中 or 商品を持っているプレイヤーだけ成功） */
+  private doubtRule: DoubtRule;
+  /** このターンで商品を持っているまんびきサイドのプレイヤーのID（盗んだら入る。脱出・ダウトで退場するので外す必要はない） */
+  private carryingMice = new Set<string>();
   /** 盗み中のスポットと開始時刻（ゲーム内時間）。nullなら盗んでいない */
   private stealSpot: Spot | null = null;
   private stealStart: number | null = null;
@@ -165,6 +171,7 @@ export class Game {
     this.set = phase.set ?? 1;
     this.sets = phase.sets ?? 1;
     this.firstMice = phase.firstMice ?? 'A';
+    this.doubtRule = toDoubtRule(phase.doubtRule);
     this.myRole = players[net.clientId]?.role ?? 'none';
     this.myTeam = teamOf(this.myRole);
     this.amMouse = this.myRole !== 'none' && isMouseInRound(this.myRole, this.round, this.firstMice);
@@ -257,7 +264,7 @@ export class Game {
       mesh.add(makeNameLabel(info.name));
       mesh.visible = false; // 最初の位置情報が来るまで隠す
       this.scene.add(mesh);
-      this.remotes.set(pid, { mesh, target: null, sx: 0, sz: 0, sy: 0, caughtUntil: 0 });
+      this.remotes.set(pid, { mesh, target: null, sx: 0, sz: 0, sy: 0, caughtUntil: 0, flashUntil: 0 });
     }
 
     // HUD
@@ -500,6 +507,7 @@ export class Game {
       case 'steal': {
         if (ev.round !== this.round) break;
         this.stealCount++;
+        this.carryingMice.add(ev.by);
         const item = this.world.spots[ev.spotIdx]?.item;
         if (ev.by === this.net.clientId) {
           this.myCarrying++;
@@ -548,14 +556,26 @@ export class Game {
         if (ev.round !== this.round) break;
         if (ev.by === this.net.clientId) this.myDoubtsUsed++;
         if (!silent) {
-          this.npcFlashUntil[ev.npcIdx] = performance.now() + 1000;
+          // 空振りした相手を赤く光らせる。ダウト条件 thief では相手が一般客でも盗んでいないプレイヤーでも
+          // 同じ見た目・同じ文言にして、正体が分からないようにする
+          if (ev.mouseId) {
+            const remote = this.remotes.get(ev.mouseId);
+            if (remote) remote.flashUntil = performance.now() + 1000;
+          } else if (ev.npcIdx >= 0) {
+            this.npcFlashUntil[ev.npcIdx] = performance.now() + 1000;
+          }
+          const thiefRule = this.doubtRule === 'thief';
           if (ev.by === this.net.clientId) {
             this.hud.banner(
-              `ダウト失敗…一般客だった（残り${this.doubtsLeft()}回）`,
+              thiefRule
+                ? `ダウト失敗…盗んでいなかった（残り${this.doubtsLeft()}回）`
+                : `ダウト失敗…一般客だった（残り${this.doubtsLeft()}回）`,
               'alert',
             );
           } else if (this.amCat) {
-            this.hud.banner('相方のダウトは一般客だった…', 'info');
+            this.hud.banner(thiefRule ? '相方のダウトは空振りだった…' : '相方のダウトは一般客だった…', 'info');
+          } else if (ev.mouseId === this.net.clientId) {
+            this.hud.banner('ダウトされた！でも何も盗んでいなかったのでセーフ', 'info');
           }
         }
         break;
@@ -591,6 +611,7 @@ export class Game {
           (mesh.material as THREE.MeshStandardMaterial).color.setHex(COLORS.caught);
         }
         if (remote) {
+          remote.flashUntil = 0;
           // 当人が演出後に退場して hidden の位置情報を送ってくるまで、二重ダウトの対象から外す（余裕を持って+3秒）
           remote.caughtUntil = performance.now() + (CONFIG.doubtEffectSec + 3) * 1000;
         }
@@ -770,6 +791,7 @@ export class Game {
       firstMice: this.firstMice,
     };
     if (this.phase.stages) carry.stages = this.phase.stages;
+    if (this.phase.doubtRule) carry.doubtRule = this.phase.doubtRule;
     if (this.phase.results) carry.results = this.phase.results;
     if (this.phase.logId) carry.logId = this.phase.logId;
     if (this.round === 1) {
@@ -955,6 +977,19 @@ export class Game {
     while (obj.parent && !targets.includes(obj)) obj = obj.parent;
     for (const [pid, r] of this.remotes) {
       if (r.mesh === obj) {
+        // ダウト条件 thief: 盗みの最中でも商品を持ってもいないプレイヤーは空振り（回数は消費する）
+        if (this.doubtRule === 'thief' && !r.target?.sway && !this.carryingMice.has(pid)) {
+          this.emitEvent({
+            type: 'miss',
+            by: this.net.clientId,
+            npcIdx: -1,
+            mouseId: pid,
+            round: this.round,
+            set: this.set,
+            at: Date.now(),
+          } satisfies GameEvent);
+          return;
+        }
         this.emitEvent({
           type: 'caught',
           by: this.net.clientId,
@@ -1105,7 +1140,13 @@ export class Game {
     }
 
     // リモートプレイヤーの補間（出口脱出→再スポーンなどの大きな移動はワープ）
-    for (const r of this.remotes.values()) {
+    for (const [pid, r] of this.remotes) {
+      if (r.flashUntil) {
+        // ダウトの空振りで赤く光らせ、終わったら変装の色に戻す
+        const flashing = now < r.flashUntil;
+        (r.mesh.material as THREE.MeshStandardMaterial).color.setHex(flashing ? 0xff3333 : this.colorOf(pid));
+        if (!flashing) r.flashUntil = 0;
+      }
       if (!r.target) continue;
       const dist = Math.hypot(r.target.x - r.sx, r.target.z - r.sz);
       if (dist > 4) {
