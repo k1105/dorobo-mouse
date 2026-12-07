@@ -1,7 +1,7 @@
 /**
  * ステージ（店のレイアウト）定義。
  * ロビーでホストが選び、phase.stage で全クライアントに共有される。
- * 座標は XZ 平面。z負側が「奥」（出口側）、z正側が「手前」（ネズミのスポーン側）。
+ * 座標は XZ 平面。z負側が「奥」（出口側）、z正側が「手前」。
  * フロアは floors[0] が1F。上階は y（床面の高さ）を持ち、スロープ（ramps）で行き来する。
  */
 
@@ -72,8 +72,6 @@ export interface StageDef {
   desc: string;
   floors: FloorDef[];
   ramps: RampDef[];
-  /** ネズミプレイヤーの初期位置（1F）。チームの1人目・2人目 */
-  spawns: [{ x: number; z: number }, { x: number; z: number }];
   npcCount: number;
 }
 
@@ -149,10 +147,6 @@ const STANDARD: StageDef = {
     },
   ],
   ramps: [],
-  spawns: [
-    { x: -7.5, z: 10.5 },
-    { x: 7.5, z: 10.5 },
-  ],
   npcCount: 50,
 };
 
@@ -201,10 +195,6 @@ const SIMPLE: StageDef = {
     },
   ],
   ramps: [],
-  spawns: [
-    { x: -5, z: 6.5 },
-    { x: 5, z: 6.5 },
-  ],
   npcCount: 28,
 };
 
@@ -289,10 +279,6 @@ const TWOFLOOR: StageDef = {
   ],
   // 東側の壁沿いを北（奥）へ上る。上り口は吹き抜け側(z=1)、上端(z=-7.5)で2Fに出る
   ramps: [{ rect: { minX: 12.5, maxX: 15.5, minZ: -7.5, maxZ: 1 }, up: 'n', from: 0, to: 1 }],
-  spawns: [
-    { x: -7.5, z: 9 },
-    { x: 7.5, z: 9 },
-  ],
   npcCount: 55,
 };
 

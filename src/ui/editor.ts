@@ -8,19 +8,22 @@ import {
   npcNodes,
   occluderCells,
   saveStages,
+  SIDES,
   spotCells,
   STAGE_LIMITS,
   TIER_RANDOM,
   validateStage,
   type CustomCam,
+  type CustomShelf,
   type CustomStageData,
 } from '../game/customStage';
+import type { Side } from '../game/stages';
 import { TestPlay, type TestRole } from '../game/testplay';
 import { CAM_HFOV_DEG, CAM_RANGE, castRay, WALL_T } from '../game/world';
 
 type Tool = 'select' | 'shelf' | 'cam' | 'erase';
 
-type Sel = { kind: 'shelf' | 'cam' | 'spawn'; i: number } | { kind: 'exit' };
+type Sel = { kind: 'shelf' | 'cam'; i: number } | { kind: 'exit' };
 
 /** マス座標（小数）。左上が原点 */
 interface Pt {
@@ -39,7 +42,8 @@ interface CellRect {
 type Grab =
   | { kind: 'aim'; i: number }
   | { kind: 'cam'; i: number }
-  | { kind: 'spawn'; i: number }
+  /** 選択中の棚の四方に出る、盗める面の切り替えボタン */
+  | { kind: 'side'; i: number; side: Side }
   /** 棚の四隅のハンドル。(fx, fy) は動かない側（対角）のマス */
   | { kind: 'handle'; i: number; fx: number; fy: number }
   | { kind: 'shelf'; i: number }
@@ -53,7 +57,6 @@ type Drag = (
   | { kind: 'new-cam'; cam: CustomCam }
   | { kind: 'move-cam'; i: number; dx: number; dy: number }
   | { kind: 'aim-cam'; i: number }
-  | { kind: 'spawn'; i: number }
   | { kind: 'exit'; dx: number }
   | { kind: 'erase' }
 ) & { before: string };
@@ -66,7 +69,7 @@ const UNDO_MAX = 100;
 
 const TOOL_HINTS: Record<Tool, string> = {
   select:
-    'クリックで選択、ドラッグで移動。棚は四隅の□で大きさ、カメラは注視点の○で向きを変える。出口（緑）とスポーン（S1・S2）もドラッグで動く。Delete で削除',
+    'クリックで選択、ドラッグで移動。棚は四隅の□で大きさ、カメラは注視点の○で向きを変える。出口（緑）もドラッグで動く。Delete で削除',
   shelf: '空いているマスをドラッグして棚を描く（料金帯と高さは右のパネルで選ぶ）。描いた棚はクリックで選択でき、ドラッグで移動、四隅の□で大きさを変えられる',
   cam: '置きたい場所から、映したい場所（注視点）までドラッグ。置いたカメラはドラッグで移動、注視点の○で向きを変えられる',
   erase: '棚・カメラをクリック（またはなぞる）と消える',
@@ -90,7 +93,7 @@ function tierRange(i: number): string {
 
 /**
  * ステージエディタ。マス目の上をドラッグ・クリックして、棚（料金帯・高さ）・カメラ（位置と向き）・
- * 出口・スポーン地点を配置し、広さとNPC人数を決める。編集内容はブラウザに自動保存され、
+ * 出口を配置し、広さとNPC人数を決める。編集内容はブラウザに自動保存され、
  * その場で1人テストプレイできる。保存したステージはルーム作成のステージ選択に出る。
  */
 export class StageEditor {
@@ -453,7 +456,7 @@ export class StageEditor {
     });
   }
 
-  /** 広さを変える。左上（奥の壁の左端）を基準に、はみ出した棚は切り落とし、カメラ・スポーン・出口は内側へ寄せる */
+  /** 広さを変える。左上（奥の壁の左端）を基準に、はみ出した棚は切り落とし、カメラ・出口は内側へ寄せる */
   private resize(w: number, h: number): void {
     const next = normalizeStageData({ ...this.cur, w, h });
     if (!next) return;
@@ -474,13 +477,6 @@ export class StageEditor {
         <button class="btn ed-danger" id="ed-del-sel">このカメラを削除</button>
       `;
       this.q<HTMLButtonElement>('#ed-del-sel').onclick = () => this.deleteSelection();
-      return;
-    }
-    if (sel?.kind === 'spawn') {
-      el.innerHTML = `
-        <h3 class="section-title">スポーン地点 ${sel.i + 1}</h3>
-        <p class="lobby-note dim">まんびきサイドの${sel.i + 1}人目がターン開始時に立つ場所。ドラッグで動かせる</p>
-      `;
       return;
     }
     if (sel?.kind === 'exit') {
@@ -507,6 +503,7 @@ export class StageEditor {
         <button class="ed-kind ${low ? '' : 'selected'}" data-low="0"><b>高い棚</b><small>カメラの視線を遮る</small></button>
         <button class="ed-kind ${low ? 'selected' : ''}" data-low="1"><b>平台</b><small>低い。視線は通る</small></button>
       </div>
+      ${shelf ? '<p class="lobby-note dim">盗める面は、マップ上で棚の四方に出る ○／× を押して切り替える（× の面には商品もスポットも付かない）</p>' : ''}
       ${
         shelf
           ? `<label class="ed-field"><span>ラベル <small>マップに表示（省略可）</small></span><input id="ed-label" maxlength="${STAGE_LIMITS.maxLabel}" placeholder="例: 精肉" value="${esc(shelf.label)}" /></label>
@@ -649,6 +646,16 @@ export class StageEditor {
     return best;
   }
 
+  /** 選択中の棚の四方に出す「盗める面」切り替えボタンの中心と半径（マス座標）。各辺の中央の少し外側 */
+  private sideButton(s: CustomShelf, side: Side): { x: number; y: number; r: number } {
+    const r = Math.max(0.32, 9 / this.cell);
+    const off = r + Math.max(0.12, 3 / this.cell);
+    if (side === 'n') return { x: s.x + s.w / 2, y: s.y - off, r };
+    if (side === 's') return { x: s.x + s.w / 2, y: s.y + s.h + off, r };
+    if (side === 'w') return { x: s.x - off, y: s.y + s.h / 2, r };
+    return { x: s.x + s.w + off, y: s.y + s.h / 2, r };
+  }
+
   /** ポインタの下にある、いまのツールでつかめるもの（選択ツールは全部、棚・カメラのツールは同じ種類だけ） */
   private grabAt(g: Pt): Grab | null {
     const d = this.cur;
@@ -663,13 +670,13 @@ export class StageEditor {
       const ci = this.camAt(g);
       if (ci >= 0) return { kind: 'cam', i: ci };
     }
-    if (this.tool === 'select') {
-      const si = d.spawns.findIndex((p) => Math.floor(g.x) === p.x && Math.floor(g.y) === p.y);
-      if (si >= 0) return { kind: 'spawn', i: si };
-    }
     if (canShelf) {
       if (sel?.kind === 'shelf' && d.shelves[sel.i]) {
         const s = d.shelves[sel.i];
+        for (const side of SIDES) {
+          const p = this.sideButton(s, side);
+          if (Math.hypot(g.x - p.x, g.y - p.y) < p.r) return { kind: 'side', i: sel.i, side };
+        }
         const tol = Math.max(0.35, 7 / this.cell);
         // [ハンドルの位置, 動かない側（対角）のマス]
         const corners: [number, number, number, number][] = [
@@ -723,15 +730,21 @@ export class StageEditor {
       this.eraseAt(g);
     } else {
       const grab = this.grabAt(g);
-      if (grab?.kind === 'aim') {
+      if (grab?.kind === 'side') {
+        // 盗める面のオン／オフ（ドラッグにはしない）
+        const shelf = d.shelves[grab.i];
+        const side = grab.side;
+        this.commit(() => {
+          const off = SIDES.filter((x) => (x === side ? !shelf.off?.includes(x) : shelf.off?.includes(x)));
+          if (off.length > 0) shelf.off = off;
+          else delete shelf.off;
+        });
+      } else if (grab?.kind === 'aim') {
         this.drag = { kind: 'aim-cam', i: grab.i, before };
       } else if (grab?.kind === 'cam') {
         const c = d.cams[grab.i];
         this.select({ kind: 'cam', i: grab.i });
         this.drag = { kind: 'move-cam', i: grab.i, dx: g.x - c.x, dy: g.y - c.y, before };
-      } else if (grab?.kind === 'spawn') {
-        this.select({ kind: 'spawn', i: grab.i });
-        this.drag = { kind: 'spawn', i: grab.i, before };
       } else if (grab?.kind === 'handle') {
         this.drag = { kind: 'resize-shelf', i: grab.i, fx: grab.fx, fy: grab.fy, before };
       } else if (grab?.kind === 'shelf') {
@@ -814,9 +827,6 @@ export class StageEditor {
         if (p.x !== c.x || p.y !== c.y) Object.assign(c, { ax: p.x, ay: p.y });
         break;
       }
-      case 'spawn':
-        Object.assign(d.spawns[drag.i], cell);
-        break;
       case 'exit':
         d.exit.x = clamp(Math.round(g.x - drag.dx), 0, d.w - d.exit.w);
         break;
@@ -901,6 +911,7 @@ export class StageEditor {
     if (g) {
       const grab = this.tool === 'erase' ? null : this.grabAt(g);
       if (grab?.kind === 'handle') cursor = 'nwse-resize';
+      else if (grab?.kind === 'side') cursor = 'pointer';
       else if (grab?.kind === 'exit') cursor = 'ew-resize';
       else if (grab) cursor = 'move';
       else if (this.tool === 'shelf' || this.tool === 'cam') cursor = 'crosshair';
@@ -1062,6 +1073,15 @@ export class StageEditor {
         ctx.strokeRect(x + 2.5, y + 2.5, w - 5, h - 5);
         ctx.setLineDash([]);
       }
+      // 盗めない面は、その辺に沿って暗い帯を引く
+      const band = Math.max(3, c * 0.2);
+      ctx.fillStyle = 'rgba(16, 19, 26, 0.82)';
+      for (const side of s.off ?? []) {
+        if (side === 'n') ctx.fillRect(x, y, w, band);
+        else if (side === 's') ctx.fillRect(x, y + h - band, w, band);
+        else if (side === 'w') ctx.fillRect(x, y, band, h);
+        else ctx.fillRect(x + w - band, y, band, h);
+      }
       const text = s.label || (s.tier < 0 ? '?' : '');
       if (text) {
         if (w >= h) {
@@ -1104,19 +1124,6 @@ export class StageEditor {
     for (let x = 5; x < d.w; x += 5) label(String(x), X(x), Y(d.h) + wallPx + 8, 9, '#8a93a3');
     for (let y = 5; y < d.h; y += 5) label(String(y), X(0) - wallPx - 9, Y(y), 9, '#8a93a3');
 
-    // スポーン地点
-    d.spawns.forEach((p, i) => {
-      const on = sel?.kind === 'spawn' && sel.i === i;
-      ctx.beginPath();
-      ctx.arc(X(p.x + 0.5), Y(p.y + 0.5), c * 0.42, 0, Math.PI * 2);
-      ctx.fillStyle = '#4fc3f7';
-      ctx.fill();
-      ctx.strokeStyle = on ? '#ffb300' : '#fff';
-      ctx.lineWidth = on ? 3 : 1.5;
-      ctx.stroke();
-      label(`S${i + 1}`, X(p.x + 0.5), Y(p.y + 0.5), clamp(Math.round(c * 0.45), 8, 12), '#10131a');
-    });
-
     // 選択中の棚の枠と、大きさを変えるハンドル
     if (sel?.kind === 'shelf' && d.shelves[sel.i]) {
       const s = d.shelves[sel.i];
@@ -1134,6 +1141,32 @@ export class StageEditor {
         ctx.strokeStyle = '#1c1c22';
         ctx.lineWidth = 1;
         ctx.strokeRect(X(hx) - 4, Y(hy) - 4, 8, 8);
+      }
+      // 四方の「盗める面」切り替えボタン（○ = 盗める / × = 盗めない）
+      for (const side of SIDES) {
+        const p = this.sideButton(s, side);
+        const on = !s.off?.includes(side);
+        const r = p.r * c;
+        ctx.beginPath();
+        ctx.arc(X(p.x), Y(p.y), r, 0, Math.PI * 2);
+        ctx.fillStyle = on ? '#ffb300' : '#1c1c22';
+        ctx.fill();
+        ctx.strokeStyle = on ? '#1c1c22' : '#9aa3b2';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+        ctx.strokeStyle = on ? '#1c1c22' : '#9aa3b2';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        if (on) {
+          ctx.arc(X(p.x), Y(p.y), r * 0.45, 0, Math.PI * 2);
+        } else {
+          const k = r * 0.4;
+          ctx.moveTo(X(p.x) - k, Y(p.y) - k);
+          ctx.lineTo(X(p.x) + k, Y(p.y) + k);
+          ctx.moveTo(X(p.x) + k, Y(p.y) - k);
+          ctx.lineTo(X(p.x) - k, Y(p.y) + k);
+        }
+        ctx.stroke();
       }
     }
 

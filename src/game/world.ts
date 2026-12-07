@@ -516,7 +516,6 @@ export function buildWorld(scene: THREE.Scene, seed: number, stage: StageDef): W
     floors[0].obstacles,
     floors[0].bounds,
     stage.floors[0].rect,
-    stage.spawns[0],
   );
 
   // まんびきサイドの初期位置。一般客の初期位置（npc.ts）と同じ nav.randomNode から、2人が重ならないように選ぶ
@@ -697,7 +696,7 @@ function isSeenByCams(x: number, z: number, cams: CamInfo[], occluders: Rect[]):
 
 /**
  * 全カメラの死角になる歩行可能な地点を1mグリッドで探す（1F）。
- * 出口から遠い手前側（z大）→中央寄りの順で優先する。見つからなければ初期スポーン位置。
+ * 出口から遠い手前側（z大）→中央寄りの順で優先する。見つからなければフロアの中央。
  */
 function findBlindSpawn(
   cams: CamInfo[],
@@ -705,7 +704,6 @@ function findBlindSpawn(
   obstacles: Rect[],
   bounds: Rect,
   rect: Rect,
-  fallback: { x: number; z: number },
 ): MoverPos {
   const r = 0.5;
   const collides = (x: number, z: number) =>
@@ -720,7 +718,7 @@ function findBlindSpawn(
     }
     if (candidates.length > 0) break; // 一番手前の行から採用
   }
-  if (candidates.length === 0) return { ...fallback, floor: 0 };
+  if (candidates.length === 0) return { x: cx, z: (rect.minZ + rect.maxZ) / 2, floor: 0 };
   candidates.sort((a, b) => Math.abs(a.x - cx) - Math.abs(b.x - cx));
   return { ...candidates[0], floor: 0 };
 }

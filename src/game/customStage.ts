@@ -22,6 +22,11 @@ export interface CustomShelf {
   low: boolean;
   /** 売り場ラベル（マップに表示。空でもよい） */
   label: string;
+  /**
+   * 盗めない面（n=奥 / s=手前 / w=左 / e=右）。ここに入れた面には商品も盗みスポットも付かない。
+   * 省略時は全部の面が盗める（前が通路になっている部分だけ）
+   */
+  off?: Side[];
 }
 
 /** 防犯カメラ。位置 (x,y) と注視点 (ax,ay)。0.5マス刻み */
@@ -43,8 +48,6 @@ export interface CustomStageData {
   cams: CustomCam[];
   /** 出口（奥の壁）。x は左端のマス、w は幅（マス） */
   exit: { x: number; w: number };
-  /** ネズミプレイヤーの初期位置（マス）。チームの1人目・2人目 */
-  spawns: [{ x: number; y: number }, { x: number; y: number }];
   /** ダミーNPCの人数 */
   npcCount: number;
 }
@@ -64,6 +67,8 @@ export const STAGE_LIMITS = {
 /** おまかせ（全商品からランダム）の料金帯 */
 export const TIER_RANDOM = -1;
 
+export const SIDES: readonly Side[] = ['n', 's', 'e', 'w'];
+
 const LS_KEY = 'dorobo-stages';
 /** 棚の面から盗みスポットまでの距離（world.ts の自動配置と同じ） */
 const SPOT_OFF = 0.7;
@@ -74,7 +79,7 @@ export function newStageId(): string {
   return `c_${Math.random().toString(36).slice(2, 10)}`;
 }
 
-/** 空のステージ（壁と出口・スポーンだけ） */
+/** 空のステージ（壁と出口だけ） */
 export function newStageData(name: string): CustomStageData {
   const w = 28;
   const h = 20;
@@ -87,10 +92,6 @@ export function newStageData(name: string): CustomStageData {
     shelves: [],
     cams: [],
     exit: { x: Math.floor((w - 3) / 2), w: 3 },
-    spawns: [
-      { x: Math.floor(w * 0.3), y: h - 3 },
-      { x: Math.floor(w * 0.7), y: h - 3 },
-    ],
     npcCount: 28,
   };
 }
@@ -133,7 +134,7 @@ export function normalizeStageData(raw: unknown): CustomStageData | null {
     const y1 = clamp(int(s.y, 0) + int(s.h, 1), 0, h);
     if (x1 <= x0 || y1 <= y0) continue;
     const tier = int(s.tier, TIER_RANDOM);
-    shelves.push({
+    const shelf: CustomShelf = {
       x: x0,
       y: y0,
       w: x1 - x0,
@@ -141,7 +142,11 @@ export function normalizeStageData(raw: unknown): CustomStageData | null {
       tier: tier >= 0 && tier < PRICE_TIERS.length ? tier : TIER_RANDOM,
       low: s.low === true,
       label: cleanText(s.label, L.maxLabel),
-    });
+    };
+    // 空なら項目ごと省く（Firebase は undefined を拒否し、空配列は消す）
+    const off = SIDES.filter((side) => list(s.off).includes(side));
+    if (off.length > 0) shelf.off = off;
+    shelves.push(shelf);
   }
 
   const cams: CustomCam[] = [];
@@ -160,12 +165,6 @@ export function normalizeStageData(raw: unknown): CustomStageData | null {
   const exitW = clamp(int(ex.w, 3), L.minExitW, L.maxExitW);
   const exit = { x: clamp(int(ex.x, Math.floor((w - exitW) / 2)), 0, w - exitW), w: exitW };
 
-  const sp = list(r.spawns);
-  const spawn = (i: number, fx: number) => {
-    const p = (sp[i] ?? {}) as Record<string, unknown>;
-    return { x: clamp(int(p.x, Math.floor(w * fx)), 0, w - 1), y: clamp(int(p.y, h - 3), 0, h - 1) };
-  };
-
   return {
     v: 1,
     id: typeof r.id === 'string' && /^c_[a-z0-9]+$/.test(r.id) ? r.id : newStageId(),
@@ -175,7 +174,6 @@ export function normalizeStageData(raw: unknown): CustomStageData | null {
     shelves,
     cams,
     exit,
-    spawns: [spawn(0, 0.3), spawn(1, 0.7)],
     npcCount: clamp(int(r.npcCount, 28), 0, L.maxNpc),
   };
 }
@@ -190,8 +188,6 @@ export function occupancy(data: CustomStageData): Uint8Array {
   }
   return occ;
 }
-
-const SIDES: readonly Side[] = ['n', 's', 'e', 'w'];
 
 /**
  * 棚の1面に沿って、前が通路（空きマス）になっている連続区間を返す（[開始, 長さ]。面に沿ったマス単位）。
@@ -231,6 +227,7 @@ export function toStageDef(data: CustomStageData, id: string = data.id): StageDe
     const sides: Side[] = [];
     const spots: { x: number; z: number }[] = [];
     for (const side of SIDES) {
+      if (s.off?.includes(side)) continue; // 盗めない面
       const runs = openRuns(data, occ, s, side);
       if (runs.length > 0) sides.push(side);
       for (const [start, len] of runs) {
@@ -275,10 +272,6 @@ export function toStageDef(data: CustomStageData, id: string = data.id): StageDe
       },
     ],
     ramps: [],
-    spawns: [
-      { x: ox + data.spawns[0].x + 0.5, z: oz + data.spawns[0].y + 0.5 },
-      { x: ox + data.spawns[1].x + 0.5, z: oz + data.spawns[1].y + 0.5 },
-    ],
     npcCount: data.npcCount,
   };
 }
@@ -402,20 +395,30 @@ export function validateStage(data: CustomStageData): StageCheck {
   const cellCount = data.shelves.reduce((n, s) => n + s.w * s.h, 0);
   if (occ.reduce((n, v) => n + v, 0) !== cellCount) errors.push('棚どうしが重なっています');
 
-  const reach = data.spawns.map((sp) => reachable(data, occ, sp));
-  data.spawns.forEach((sp, i) => {
-    if (occ[sp.y * w + sp.x]) {
-      errors.push(`スポーン地点${i + 1}が棚の上にあります`);
-      return;
-    }
-    let ok = false;
-    for (let x = data.exit.x; x < data.exit.x + data.exit.w; x++) if (reach[i][x]) ok = true;
-    if (!ok) errors.push(`スポーン地点${i + 1}から出口まで行けません（棚で塞がっています）`);
-  });
-
+  // 出口から歩いて行けるマス。まんびきサイドは NPC と同じ歩ける場所のどこかにランダムでスポーンするので、
+  // NPC が歩ける場所が無い・出口とつながっていないステージは遊べない
+  const reach = new Uint8Array(w * h);
+  for (let x = data.exit.x; x < data.exit.x + data.exit.w; x++) {
+    if (reach[x]) continue;
+    const r = reachable(data, occ, { x, y: 0 });
+    for (let i = 0; i < r.length; i++) if (r[i]) reach[i] = 1;
+  }
   const nodes = npcNodes(data);
-  if (data.npcCount > 0 && nodes.count === 0) {
-    errors.push('NPCが歩ける場所がありません（NPCは幅2マス以上の通路しか歩けません）');
+  if (nodes.count === 0) {
+    errors.push('歩ける場所がありません（ネズミもNPCも、幅2マス以上の通路にしか立てません）');
+  } else {
+    // 歩ける格子点は右下のマス (i, j) の角でもあるので、そのマスが出口とつながっているかで判定する
+    const stride = w + 1;
+    let connected = false;
+    for (let j = 1; j < h && !connected; j++) {
+      for (let i = 1; i < w; i++) {
+        if (nodes.walk[j * stride + i] && reach[j * w + i]) {
+          connected = true;
+          break;
+        }
+      }
+    }
+    if (!connected) errors.push('出口まで行けません（棚で塞がっています）');
   }
 
   if (data.shelves.length === 0) warnings.push('棚がありません（盗む商品がありません）');
@@ -436,7 +439,7 @@ export function validateStage(data: CustomStageData): StageCheck {
     let lonely = 0;
     for (let y = 0; y < h; y++) {
       for (let x = 0; x < w; x++) {
-        if (!reach[0][y * w + x] && !reach[1][y * w + x]) continue;
+        if (!reach[y * w + x]) continue;
         if (y <= 2 && Math.abs(x + 0.5 - exitC) < 4.6) continue; // 出口前はもともとNPCが来ない
         const near =
           nodes.walk[y * stride + x] ||
