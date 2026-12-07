@@ -10,15 +10,17 @@ import { Controls } from './controls';
 import { PAD } from './gamepad';
 import { CctvView } from './cctv';
 import { CamMapView, MiniMapView } from '../ui/map';
-import { createNpcSims, NpcSim } from './npc';
+import { createNpcSims, npcLookYaw, NpcSim } from './npc';
 import {
   buildWorld,
   CAPSULE_Y,
   LABEL_LAYER,
   makeCapsule,
+  animateCapsule,
   animateStealHands,
   setCapsuleBodyVisible,
   makeNameLabel,
+  setCapsuleColor,
   UPPER_LAYER,
   UPPER_LAYER_MIN_Y,
   type MoverPos,
@@ -38,7 +40,7 @@ interface IntroShot {
 }
 
 interface RemoteAvatar {
-  mesh: THREE.Mesh;
+  mesh: THREE.Group;
   target: PosMsg | null;
   /** 補間済みの実位置。mesh.position はこれを追う表示用 */
   sx: number;
@@ -91,7 +93,7 @@ export class Game {
   private miniMap: MiniMapView | null = null;
   private raycaster = new THREE.Raycaster();
 
-  private myMesh: THREE.Mesh | null = null;
+  private myMesh: THREE.Group | null = null;
   private selfRing: THREE.Mesh | null = null;
   /** 揺れモーション抜きの自分の実位置（移動・判定はこちらを使う）。floor はいるフロア（スロープ上は直前のフロア） */
   private base: MoverPos = { x: 0, z: 0, floor: 0 };
@@ -99,7 +101,7 @@ export class Game {
   private spectateUpper = false;
   private remotes = new Map<string, RemoteAvatar>();
   private npcSims: NpcSim[];
-  private npcMeshes: THREE.Mesh[] = [];
+  private npcMeshes: THREE.Group[] = [];
   private npcFlashUntil: number[] = [];
   /** NPCごとの色（パレットからseedで配色。プレイヤーの着せ替えと同じパレットなので紛れられる） */
   private npcColors: number[] = [];
@@ -237,11 +239,11 @@ export class Game {
       this.myMesh = makeCapsule(this.colorOf(net.clientId));
       this.myMesh.add(makeNameLabel(players[net.clientId]?.name ?? ''));
       const spawn = this.spawnPos();
-      this.base = { x: spawn.x, z: spawn.z, floor: 0 };
+      this.base = { x: spawn.x, z: spawn.z, floor: spawn.floor };
       this.myMesh.position.x = spawn.x;
       this.myMesh.position.z = spawn.z;
-      // 初期の向きは店内側(-z)。一人称に切り替えた直後に壁ではなく店内が見えるようにする
-      this.myMesh.rotation.y = Math.PI;
+      // 初期の向きは、立ち止まっている一般客と同じ（npc.ts の posAt は静止中 ry=0）。向きでも見分けられないようにする
+      this.myMesh.rotation.y = 0;
       this.scene.add(this.myMesh);
       // デフォルトは一人称（まんびき目線）なので画角も一人称用にしておく
       this.followCam.fov = this.fpsMode ? CONFIG.fpsFov : CONFIG.followFov;
@@ -440,10 +442,10 @@ export class Game {
     return this.sets > 1 ? `${roundLabel(this.set)}・${turnLabel(this.round)}` : turnLabel(this.round);
   }
 
-  private spawnPos(): { x: number; z: number } {
-    // まんびきサイドは手前側の通路にばらけてスポーン（ステージ定義の2地点）
+  private spawnPos(): MoverPos {
+    // まんびきサイドは店内のランダムな場所にスポーン（seed から決まる2地点。world.spawns 参照）
     const i = this.myRole === 'a1' || this.myRole === 'b1' ? 0 : 1;
-    return this.stage.spawns[i];
+    return this.world.spawns[i];
   }
 
   /** 複数フロアのステージか */
@@ -482,7 +484,7 @@ export class Game {
         // 退場済み（ダウト・脱出）のプレイヤーは非表示（ダウトの対象にもならない）。
         // ダウトで緑色にした後、姿を消したタイミングで元の色に戻す
         r.mesh.visible = !pos.hidden;
-        if (pos.hidden) (r.mesh.material as THREE.MeshStandardMaterial).color.setHex(this.colorOf(pid));
+        if (pos.hidden) setCapsuleColor(r.mesh, this.colorOf(pid));
         r.target = pos;
       }
     }
@@ -608,7 +610,7 @@ export class Game {
         const remote = this.remotes.get(ev.mouseId);
         const mesh = isMe ? this.myMesh : remote?.mesh;
         if (mesh) {
-          (mesh.material as THREE.MeshStandardMaterial).color.setHex(COLORS.caught);
+          setCapsuleColor(mesh, COLORS.caught);
         }
         if (remote) {
           remote.flashUntil = 0;
@@ -1002,7 +1004,7 @@ export class Game {
         return;
       }
     }
-    const npcIdx = this.npcMeshes.indexOf(obj as THREE.Mesh);
+    const npcIdx = this.npcMeshes.indexOf(obj as THREE.Group);
     if (npcIdx >= 0) {
       this.emitEvent({
         type: 'miss',
@@ -1089,6 +1091,7 @@ export class Game {
       this.myMesh.position.x = this.base.x;
       this.myMesh.position.z = this.base.z;
       this.myMesh.position.y = CAPSULE_Y + this.world.heightAt(this.base.x, this.base.z, this.base.floor);
+      animateCapsule(this.myMesh, dt);
       // 位置送信（スロットリング）。盗みモーションは sway フラグを送って受信側にローカルで再生させる
       if (playing && now - this.lastPosSend > 1000 / CONFIG.posSendHz) {
         this.lastPosSend = now;
@@ -1133,9 +1136,9 @@ export class Game {
         mesh.position.set(p.x, CAPSULE_Y + y, p.z);
         mesh.rotation.y = p.ry;
         this.assignLayer(mesh, y);
-        const mat = mesh.material as THREE.MeshStandardMaterial;
         const flashing = now < this.npcFlashUntil[i];
-        mat.color.setHex(flashing ? 0xff3333 : this.npcColors[i]);
+        setCapsuleColor(mesh, flashing ? 0xff3333 : this.npcColors[i]);
+        animateCapsule(mesh, dt, npcLookYaw(this.seed, i, nt));
       }
     }
 
@@ -1144,7 +1147,7 @@ export class Game {
       if (r.flashUntil) {
         // ダウトの空振りで赤く光らせ、終わったら変装の色に戻す
         const flashing = now < r.flashUntil;
-        (r.mesh.material as THREE.MeshStandardMaterial).color.setHex(flashing ? 0xff3333 : this.colorOf(pid));
+        setCapsuleColor(r.mesh, flashing ? 0xff3333 : this.colorOf(pid));
         if (!flashing) r.flashUntil = 0;
       }
       if (!r.target) continue;
@@ -1164,6 +1167,7 @@ export class Game {
       r.mesh.position.set(r.sx, CAPSULE_Y + r.sy, r.sz);
       r.mesh.rotation.y = r.target.ry;
       this.assignLayer(r.mesh, r.sy);
+      animateCapsule(r.mesh, dt);
     }
 
     // まんびきサイドの盗み判定（盗むボタンで開始し、スポットの判定半径内に居続けると成立）
@@ -1273,14 +1277,13 @@ export class Game {
    * 動くもの（NPC・他プレイヤー）を高さに応じて上階レイヤに入れる。
    * 1Fにいるまんびきサイドの追従カメラでは上階レイヤを描かないので、2Fの相手は床板ごと隠れる
    */
-  private assignLayer(mesh: THREE.Mesh, y: number): void {
+  private assignLayer(mesh: THREE.Group, y: number): void {
     if (!this.multiFloor()) return;
     const layer = y >= UPPER_LAYER_MIN_Y ? UPPER_LAYER : 0;
-    mesh.layers.set(layer);
-    // 鼻や耳などのパーツも本体と同じレイヤに入れる（名前ラベルは専用レイヤのまま）
-    for (const c of mesh.children) {
+    // 体のパーツを全部同じレイヤに入れる（名前ラベルは Sprite なので専用レイヤのまま）
+    mesh.traverse((c) => {
       if (c instanceof THREE.Mesh) c.layers.set(layer);
-    }
+    });
   }
 
   /** 視点切替ボタン: 追従カメラ ⇔ 一人称（まんびき目線） */

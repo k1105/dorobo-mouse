@@ -43,32 +43,35 @@ export const CONFIG = {
   fpsEyeHeight: 1.2,
   /** 一人称でA/D・左右キーを押したときの旋回速度（rad/s） */
   fpsTurnSpeed: 2.5,
+  // --- ネズミの表示用モーション（world.ts の animateCapsule / npc.ts の npcLookYaw） ---
+  /** 向きが変わったときに頭・体が新しい向きへ寄る速さ（1/秒。大きいほどキビキビ、頭 > 体にすると頭が先に向く） */
+  motionHeadTurn: 12,
+  motionBodyTurn: 6,
+  /** 呼吸の速さ（Hz）と、頭のうなずき（rad）・上下（距離） */
+  motionBreathHz: 0.45,
+  motionBreathNod: 0.06,
+  motionBreathLift: 0.012,
+  /** 歩行の弾み: 高さ、1 歩く距離あたりの位相（rad。π で 1 回弾む）、弾みが最大になる速さ、頭の揺れ（rad） */
+  motionHop: 0.07,
+  motionStepRate: 4.5,
+  motionWalkSpeed: 1.2,
+  motionWalkNod: 0.05,
+  /** NPC のキョロキョロ: 判定の間隔（秒）、その間隔ごとに始める確率、1 回の長さ（秒）、首を振る角度の範囲（rad） */
+  npcLookSlotSec: 4,
+  npcLookChance: 0.35,
+  npcLookSec: 2.4,
+  npcLookYawMin: 0.6,
+  npcLookYawMax: 1.0,
   /** 監視サイドのゲームパッド照準カーソルの最高速度（スティックを倒しきったときに1秒で進む距離。画面の高さ=1） */
   padAimSpeed: 0.9,
 } as const;
 
-/**
- * アバター（カプセル）の色パレット。プレイヤーの変装はここからランダムに決まり、
- * NPC（一般客）も同じパレットからseedで配色するため、色ではプレイヤーとNPCを見分けられない
- */
-export const AVATAR_PALETTE: readonly { name: string; hex: number }[] = [
-  { name: 'レッド', hex: 0xe0453a },
-  { name: 'オレンジ', hex: 0xf28c28 },
-  { name: 'イエロー', hex: 0xf2c94c },
-  { name: 'ライム', hex: 0x8bc34a },
-  { name: 'グリーン', hex: 0x2e9e5b },
-  { name: 'ティール', hex: 0x26a69a },
-  { name: 'スカイ', hex: 0x4fc3f7 },
-  { name: 'ブルー', hex: 0x3b72b0 },
-  { name: 'インディゴ', hex: 0x5c6bc0 },
-  { name: 'パープル', hex: 0x9c5bb5 },
-  { name: 'ピンク', hex: 0xef7fb0 },
-  { name: 'ブラウン', hex: 0x8d6e63 },
-] as const;
+// アバター（ネズミ）のカラーバリエーション。Blender（docs/mouse_variants.blend）から生成する
+export { AVATAR_PALETTE } from './avatarPalette';
 
 export const COLORS = {
   /** 色未設定のプレイヤーのフォールバック色 */
-  mouse: 0x3b72b0,
+  mouse: 0x037bfc,
   floor: 0xe8e6e2,
   shelf: 0x161616,
   wall: 0xc5c2bd,

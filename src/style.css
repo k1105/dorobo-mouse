@@ -238,24 +238,16 @@ body,
   letter-spacing: 0.06em;
   text-shadow: 0 2px 12px rgba(0, 0, 0, 0.8);
 }
+/* ロゴ画像（docs/logo.pdf を透過PNGにしたもの。SUPER TINY WAR のステッカー込み） */
 .title-logo {
-  font-size: clamp(56px, 8.5vw, 124px);
-  font-weight: 900;
-  letter-spacing: -0.03em;
-  line-height: 1.05;
-  white-space: nowrap;
-  color: #fff;
-  text-shadow:
-    0 4px 0 #c98700,
-    0 10px 40px rgba(0, 0, 0, 0.7);
+  line-height: 0;
 }
-.title-sub {
-  margin-top: -14px;
-  font-size: clamp(16px, 2.2vw, 28px);
-  font-weight: 800;
-  letter-spacing: 0.3em;
-  color: #ffb300;
-  text-shadow: 0 2px 12px rgba(0, 0, 0, 0.8);
+.title-logo img {
+  display: block;
+  width: min(720px, 78vw);
+  max-height: 48vh;
+  object-fit: contain;
+  filter: drop-shadow(0 10px 30px rgba(0, 0, 0, 0.6));
 }
 .title-center .btn.big {
   margin-top: 8px;
@@ -639,7 +631,7 @@ body,
   gap: 36px;
   padding: 14px 0 2px;
 }
-/* カプセル型の枠。空きは点線の輪郭、埋まるとプレイヤーの色 */
+/* ネズミの枠。空きは点線の輪郭にシルエット、埋まるとプレイヤーの色のネズミ */
 .cap-slot {
   display: flex;
   flex-direction: column;
@@ -657,16 +649,34 @@ body,
   cursor: default;
 }
 .cap {
-  width: 96px;
+  position: relative;
+  width: 120px;
   height: 168px;
-  border-radius: 48px;
+  border-radius: 20px;
   display: flex;
   align-items: center;
   justify-content: center;
   font-size: 44px;
   color: #aaa;
-  box-shadow: inset 0 -22px 30px rgba(0, 0, 0, 0.32), inset 0 16px 20px rgba(255, 255, 255, 0.22), 0 14px 30px rgba(0, 0, 0, 0.4);
   transition: transform 0.15s;
+}
+.cap img {
+  width: 100%;
+  height: 100%;
+  display: block;
+  filter: drop-shadow(0 10px 12px rgba(0, 0, 0, 0.4));
+}
+/* 空き枠はネズミを白いシルエットにして薄く見せ、その上に＋を重ねる */
+.cap-slot.empty .cap img {
+  filter: brightness(0) invert(1);
+  opacity: 0.16;
+}
+.cap-plus {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 .cap-slot.empty:hover:not(:disabled) .cap {
   transform: translateY(-4px);
@@ -674,7 +684,6 @@ body,
 .cap-slot.empty .cap {
   border: 2px dashed rgba(255, 255, 255, 0.4);
   background: rgba(0, 0, 0, 0.25);
-  box-shadow: none;
 }
 .cap-slot.empty:hover:not(:disabled) .cap {
   border-color: #ffb300;

@@ -1,7 +1,8 @@
 import * as THREE from 'three';
-import { COLORS, CONFIG, ITEMS, PRICE_TIERS, priceTierColor, priceTierIndex, type Item } from '../config';
+import { AVATAR_PALETTE, COLORS, CONFIG, ITEMS, PRICE_TIERS, priceTierColor, priceTierIndex, type Item } from '../config';
 import { mulberry32, shuffled } from './rng';
 import { NavGrid, type NavLayer, type NavLink } from './nav';
+import { mouseModel } from './mouseModel';
 import type { RampDef, Rect, ShelfDef, Side, StageDef } from './stages';
 
 export type { Rect, Side } from './stages';
@@ -91,6 +92,11 @@ export interface World {
   camFovMeshes: THREE.Mesh[];
   /** 全カメラの死角になっているリスポーン地点（万引き後に戻る場所） */
   blindSpawn: MoverPos;
+  /**
+   * まんびきサイドの初期位置（チームの1人目・2人目）。一般客と同じく店内の歩ける場所からランダムに選ぶので、
+   * 開始時の立ち位置では一般客と見分けられない。seed から決まるため全クライアント・ログモニターで同じ値になる
+   */
+  spawns: [MoverPos, MoverPos];
   nav: NavGrid;
   mapData: MapData;
   /** (x,z) の床面の高さ。スロープ上では両端のフロアの高さを補間する */
@@ -113,7 +119,7 @@ export const UPPER_LAYER_MIN_Y = 2.0;
  * 監視カメラ・観戦には映さない（名前で仲間を見分ける＝監視サイドからは見分けがつかない）
  */
 export const LABEL_LAYER = 2;
-/** ネズミのカプセルの足元から中心までの高さ（makeCapsule の position.y） */
+/** ネズミの足元から原点までの高さ（makeCapsule の position.y） */
 export const CAPSULE_Y = 0.7;
 /** 盗み中に出す手（球体）の半径と、本体中心から見た基準位置 */
 const HAND_RADIUS = 0.13;
@@ -513,6 +519,19 @@ export function buildWorld(scene: THREE.Scene, seed: number, stage: StageDef): W
     stage.spawns[0],
   );
 
+  // まんびきサイドの初期位置。一般客の初期位置（npc.ts）と同じ nav.randomNode から、2人が重ならないように選ぶ
+  const spawnRng = mulberry32((seed ^ 0x5a17c3d9) >>> 0);
+  const spawnNode = (): MoverPos => {
+    const n = nav.randomNode(spawnRng);
+    return { x: n.x, z: n.z, floor: n.layer };
+  };
+  const spawnA = spawnNode();
+  let spawnB = spawnNode();
+  for (let i = 0; i < 20 && spawnB.x === spawnA.x && spawnB.z === spawnA.z && spawnB.floor === spawnA.floor; i++) {
+    spawnB = spawnNode();
+  }
+  const spawns: [MoverPos, MoverPos] = [spawnA, spawnB];
+
   const mapData: MapData = {
     floors: stage.floors.map((f, fi) => ({
       name: f.name,
@@ -598,6 +617,7 @@ export function buildWorld(scene: THREE.Scene, seed: number, stage: StageDef): W
     camBalls,
     camFovMeshes,
     blindSpawn,
+    spawns,
     nav,
     mapData,
     heightAt,
@@ -769,73 +789,156 @@ export function makeNameLabel(name: string): THREE.Sprite {
   return sprite;
 }
 
+/** 表示用のモーションの状態（makeCapsule が作り、animateCapsule が進める） */
+interface CapsuleMotion {
+  init: boolean;
+  /** 前フレームの位置（歩く速さを出す） */
+  x: number;
+  z: number;
+  /** 表示上の体・頭の向き（root.rotation.y を遅れて追う） */
+  bodyYaw: number;
+  headYaw: number;
+  /** キョロキョロの首振り（補間済み） */
+  look: number;
+  /** 歩いている度合い 0〜1 */
+  walk: number;
+  /** 歩いた距離に応じて進む足踏みの位相 */
+  step: number;
+  /** 呼吸の位相（個体ごとにずらす） */
+  breath: number;
+}
+
 /**
- * ネズミ用カプセルを作る（プレイヤーとNPCは同一形状。色はパレットから）
+ * ネズミを作る（プレイヤーとNPCは同一形状。color はパレットの服の色で、体の色もそこから決まる）
  *
- * 向き（rotation.y）が分かるように、前方（ローカル +z）に鼻先・目、頭頂に耳を付ける。
- * 耳と鼻先は本体と同じマテリアルを共有しているので、本体の色を変えれば一緒に変わる。
- * 返り値の Mesh が本体で、パーツは子オブジェクト。
+ * 形状は Blender で作ったモデル（mouseModel.ts）。前方はローカル +z。
+ * 返り値の Group は位置と向き（rotation.y）を持つだけの入れ物で、中の rig（胴＋頭）を animateCapsule が
+ * 表示用に動かす（向きの補間・呼吸・歩行の弾み）。色は setCapsuleColor で変える。
  * 左右の手（球体）も子として持つが普段は隠しておき、盗み中だけ animateStealHands で体の前に出す。
  */
-export function makeCapsule(color: number = COLORS.mouse): THREE.Mesh {
-  const radius = 0.35;
-  const height = 0.7;
-  const bodyMat = new THREE.MeshStandardMaterial({ color });
-  const mesh = new THREE.Mesh(new THREE.CapsuleGeometry(radius, height, 6, 16), bodyMat);
-  mesh.position.y = CAPSULE_Y;
-
-  const darkMat = new THREE.MeshStandardMaterial({ color: 0x222222 });
-  const headY = height / 2 + radius * 0.35; // 上側の半球のやや上寄り
-
-  // 鼻先: 前方に突き出す円錐。ConeGeometry は +y 向きなので +z に倒す
-  const snout = new THREE.Mesh(new THREE.ConeGeometry(0.16, 0.32, 12), bodyMat);
-  snout.rotation.x = Math.PI / 2;
-  snout.position.set(0, headY - 0.06, radius + 0.1);
-  mesh.add(snout);
-
-  // 鼻の先端（黒）
-  const nose = new THREE.Mesh(new THREE.SphereGeometry(0.06, 8, 8), darkMat);
-  nose.position.set(0, headY - 0.06, radius + 0.27);
-  mesh.add(nose);
-
-  // 目（黒）: 前面の左右
-  const eyeGeo = new THREE.SphereGeometry(0.05, 8, 8);
-  for (const sx of [-1, 1]) {
-    const eye = new THREE.Mesh(eyeGeo, darkMat);
-    eye.position.set(sx * 0.13, headY + 0.06, radius * 0.9);
-    mesh.add(eye);
+export function makeCapsule(color: number = COLORS.mouse): THREE.Group {
+  const model = mouseModel();
+  const clothesMat = new THREE.MeshStandardMaterial();
+  const bodyMat = new THREE.MeshStandardMaterial();
+  const root = new THREE.Group();
+  root.position.y = CAPSULE_Y;
+  const rig = new THREE.Group();
+  root.add(rig);
+  const head = new THREE.Group();
+  head.position.copy(model.neck);
+  head.rotation.order = 'YXZ'; // 首を振ってからうなずく
+  rig.add(head);
+  for (const [group, parts] of [[rig, model.torso], [head, model.head]] as const) {
+    for (const [role, part] of Object.entries(parts)) {
+      // 体と服はアバターごとの色。目・鼻は Blender で付けた色のまま（全員共通）
+      const mat = role === 'Clothes' ? clothesMat : role === 'Body' ? bodyMat : part.material;
+      group.add(new THREE.Mesh(part.geometry, mat));
+    }
   }
 
-  // 耳: 頭頂の左右に薄い円盤。正面から見て板になるよう軸を z 向きに倒す（両面から見えるよう厚みを持たせる）
-  const earGeo = new THREE.CylinderGeometry(0.14, 0.14, 0.05, 16);
-  for (const sx of [-1, 1]) {
-    const ear = new THREE.Mesh(earGeo, bodyMat);
-    ear.rotation.x = Math.PI / 2;
-    ear.position.set(sx * 0.26, height / 2 + radius + 0.02, 0);
-    mesh.add(ear);
-  }
-
-  // 手: 左右の球体。一人称で体だけ隠しても手は見せたいので、本体とはマテリアルを分ける
-  const handMat = new THREE.MeshStandardMaterial({ color });
+  // 手: 左右の球体。一人称で体（rig）だけ隠しても手は見せたいので rig の外に置く
+  const handMat = new THREE.MeshStandardMaterial();
   const handGeo = new THREE.SphereGeometry(HAND_RADIUS, 12, 12);
   const hands: THREE.Mesh[] = [];
   for (const sx of [-1, 1]) {
     const hand = new THREE.Mesh(handGeo, handMat);
     hand.visible = false;
     hand.position.set(sx * HAND_X, HAND_Y, HAND_Z);
-    mesh.add(hand);
+    root.add(hand);
     hands.push(hand);
   }
-  mesh.userData.hands = hands;
+  root.userData.hands = hands;
+  root.userData.rig = rig;
+  root.userData.head = head;
+  root.userData.clothesMat = clothesMat;
+  root.userData.furMats = [bodyMat, handMat];
+  root.userData.motion = {
+    init: false,
+    x: 0,
+    z: 0,
+    bodyYaw: 0,
+    headYaw: 0,
+    look: 0,
+    walk: 0,
+    step: 0,
+    breath: Math.random() * Math.PI * 2,
+  } satisfies CapsuleMotion;
+  setCapsuleColor(root, color);
 
-  return mesh;
+  return root;
 }
+
+/** a から b への最短の角度差（-π〜π） */
+function angleDiff(b: number, a: number): number {
+  const d = (b - a) % (Math.PI * 2);
+  return d > Math.PI ? d - Math.PI * 2 : d < -Math.PI ? d + Math.PI * 2 : d;
+}
+
+/**
+ * ネズミの表示用モーションを 1 フレーム進める。位置と向き（mesh.position / rotation.y）を決めた後に呼ぶ。
+ * - 向きが変わるとまず頭がそちらを向き、体が遅れてついていく
+ * - 止まっていても呼吸で頭が首を軸に小さく上下する
+ * - 歩いている間は体全体がピョコピョコ弾む（歩いた距離に合わせる）
+ * lookYaw は首を左右に振る量（rad。NPC のキョロキョロ用）。
+ * 動かすのは中の rig だけなので、mesh.position / rotation.y（ゲーム上の位置と向き）は変わらない
+ */
+export function animateCapsule(mesh: THREE.Group, dt: number, lookYaw = 0): void {
+  const m = mesh.userData.motion as CapsuleMotion;
+  const rig = mesh.userData.rig as THREE.Group;
+  const head = mesh.userData.head as THREE.Group;
+  const yaw = mesh.rotation.y;
+  let dist = Math.hypot(mesh.position.x - m.x, mesh.position.z - m.z);
+  if (!m.init || dist > 2) {
+    // 初回とワープ（再スポーンなど）は補間しない
+    m.init = true;
+    m.bodyYaw = m.headYaw = yaw;
+    dist = 0;
+  }
+  m.x = mesh.position.x;
+  m.z = mesh.position.z;
+
+  const speed = dt > 0 ? dist / dt : 0;
+  m.walk += (Math.min(1, speed / CONFIG.motionWalkSpeed) - m.walk) * Math.min(1, dt * 10);
+  m.step += dist * CONFIG.motionStepRate;
+  m.breath += dt * CONFIG.motionBreathHz * Math.PI * 2;
+
+  m.headYaw += angleDiff(yaw, m.headYaw) * Math.min(1, dt * CONFIG.motionHeadTurn);
+  m.bodyYaw += angleDiff(yaw, m.bodyYaw) * Math.min(1, dt * CONFIG.motionBodyTurn);
+  m.look += (lookYaw - m.look) * Math.min(1, dt * 8);
+  rig.rotation.y = m.bodyYaw - yaw;
+  const lead = THREE.MathUtils.clamp(angleDiff(m.headYaw, m.bodyYaw), -1.2, 1.2);
+  head.rotation.y = lead + m.look;
+
+  const breath = Math.sin(m.breath);
+  // 呼吸のうなずき＋歩行の弾みに遅れてついてくる頭の揺れ
+  head.rotation.x = breath * CONFIG.motionBreathNod + m.walk * Math.sin(m.step * 2 - 0.9) * CONFIG.motionWalkNod;
+  head.position.y = mouseModel().neck.y + breath * CONFIG.motionBreathLift;
+  rig.position.y = m.walk * Math.abs(Math.sin(m.step)) * CONFIG.motionHop;
+}
+
+/** パレットの服の色に対応する体の色。パレット外の色（ダウト演出の赤・緑など）は体も同じ色にする */
+function bodyColorOf(color: number): number {
+  return AVATAR_PALETTE.find((v) => v.hex === color)?.body ?? color;
+}
+
+/**
+ * ネズミの色を変える。color がパレットの服の色なら服と体をそのバリエーションの配色に、
+ * それ以外の色なら全身をその色にする。k を渡すと現在の色から k（0〜1）だけ近づける
+ */
+export function setCapsuleColor(mesh: THREE.Group, color: number, k = 1): void {
+  const body = bodyColorOf(color);
+  (mesh.userData.clothesMat as THREE.MeshStandardMaterial).color.lerp(tmpColor.setHex(color), k);
+  for (const m of mesh.userData.furMats as THREE.MeshStandardMaterial[]) {
+    m.color.lerp(tmpColor.setHex(body), k);
+  }
+}
+const tmpColor = new THREE.Color();
 
 /**
  * 盗みモーション: 手の球体を体の前に出し、左右交互に上下・前後させて棚をあさっているように見せる。
  * active=false なら手を隠す。t は秒（ゲーム時刻）。自分と他プレイヤーの両方で同じ動きを再生する
  */
-export function animateStealHands(mesh: THREE.Mesh, active: boolean, t: number): void {
+export function animateStealHands(mesh: THREE.Group, active: boolean, t: number): void {
   const hands = mesh.userData.hands as THREE.Mesh[] | undefined;
   if (!hands) return;
   for (let i = 0; i < hands.length; i++) {
@@ -855,13 +958,9 @@ export function animateStealHands(mesh: THREE.Mesh, active: boolean, t: number):
 }
 
 /**
- * 本体と顔パーツの表示を切り替える（手はそのまま）。
- * 一人称視点で自分のカプセルが視界を塞がないように隠しつつ、盗み中の手は見えるようにするためのもの
+ * 体（胴と頭）の表示を切り替える（手はそのまま）。
+ * 一人称視点で自分の体が視界を塞がないように隠しつつ、盗み中の手は見えるようにするためのもの
  */
-export function setCapsuleBodyVisible(mesh: THREE.Mesh, visible: boolean): void {
-  (mesh.material as THREE.Material).visible = visible;
-  const hands = (mesh.userData.hands as THREE.Mesh[] | undefined) ?? [];
-  for (const c of mesh.children) {
-    if (!hands.includes(c as THREE.Mesh)) c.visible = visible;
-  }
+export function setCapsuleBodyVisible(mesh: THREE.Group, visible: boolean): void {
+  (mesh.userData.rig as THREE.Group).visible = visible;
 }

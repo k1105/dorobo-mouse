@@ -17,6 +17,8 @@ import { BUNDLED_STAGES } from '../game/bundledStages';
 import { loadStages, registerCustomStage, validateStage, type CustomStageData } from '../game/customStage';
 import { buildWorld, type MapData } from '../game/world';
 import { CostumePreview, type CostumeMember } from './costume';
+import { mouseThumb } from './mouseThumb';
+import logoUrl from '../assets/logo.png';
 import { StrategyMapView } from './map';
 import { TitleBackdrop } from './titlebg';
 import { roundLabel, sideLabel, SIDE_MICE, SIDE_WATCH, turnLabel } from './text';
@@ -172,8 +174,7 @@ export class Lobby {
       <div class="scr scr-title">
         <div class="title-center">
           <p class="title-kicker">万引きVS監視。史上最小!?の戦い勃発！</p>
-          <h1 class="title-logo">まんびきチュー</h1>
-          <p class="title-sub">~SUPER TINY WAR~</p>
+          <h1 class="title-logo"><img src="${logoUrl}" alt="まんびきチュー SUPER TINY WAR"></h1>
           <button class="btn big" id="btn-title-start">PRESS TO START</button>
           <div class="title-tools">
             <button class="btn title-editor" id="btn-title-editor">🛠 ステージエディタ</button>
@@ -647,17 +648,16 @@ export class Lobby {
         const members = this.teamMembers(team);
         const full = members.length >= 2;
         const mine = myTeam === team;
-        // カプセル型の枠。空きをクリックするとそのチームに入る（自分のカプセルの色で埋まる）
+        // ネズミの枠。空きをクリックするとそのチームに入る（自分の変装の色のネズミで埋まる）
         const slots = [0, 1]
           .map((i) => {
             const m = members[i];
             const isMe = m?.pid === pid;
             const color = m ? (m.info.color ?? AVATAR_PALETTE[0].hex) : 0;
-            const style = m ? `style="background:#${color.toString(16).padStart(6, '0')}"` : '';
             return `
               <button class="cap-slot ${m ? 'filled' : 'empty'} ${isMe ? 'me' : ''}" data-team="${team}"
                 ${m || busy ? 'disabled' : ''} title="${m ? esc(m.info.name) : 'クリックで参加'}">
-                <span class="cap" ${style}>${m ? '' : '＋'}</span>
+                <span class="cap"><img src="${mouseThumb(m ? color : AVATAR_PALETTE[0].hex)}" alt="">${m ? '' : '<span class="cap-plus">＋</span>'}</span>
                 <span class="cap-name">${m ? esc(m.info.name) : '空き'}</span>
               </button>`;
           })
@@ -737,7 +737,7 @@ export class Lobby {
           )}</b> / ${this.match.sets}ラウンド <button class="link-btn pill" id="btn-rules">？ ルール</button></span>
         </div>
         <div class="room-body">
-          <p class="lobby-note dim">空いているカプセルをクリックしてチームに入る（先着順・各2人）</p>
+          <p class="lobby-note dim">空いているネズミをクリックしてチームに入る（先着順・各2人）</p>
           <div class="team-grid">${teamCards}</div>
           <div class="first-pick">
             <span class="first-pick-label">先攻</span>

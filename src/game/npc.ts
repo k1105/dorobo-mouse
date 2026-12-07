@@ -164,3 +164,30 @@ export function createNpcSims(seed: number, count: number, nav: NavGrid): NpcSim
   }
   return sims;
 }
+
+/** 整数 3 つから 0〜1 の値を作る（キョロキョロの抽選用。全クライアントで同じ値になる） */
+function hash01(a: number, b: number, c: number): number {
+  let h = (a ^ Math.imul(b, 0x9e3779b1) ^ Math.imul(c, 0x85ebca6b)) >>> 0;
+  h = Math.imul(h ^ (h >>> 16), 0x7feb352d);
+  h = Math.imul(h ^ (h >>> 15), 0x846ca68b);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+
+/**
+ * NPC のキョロキョロ（何かを探すように右を見て左を見る）の首の角度（rad）。0 なら正面。
+ * seed・NPC番号・ゲーム時刻だけで決まるので、位置と同じく全クライアントで同じ動きになる。
+ * 一定間隔（個体ごとに開始をずらす）で抽選し、当たった回だけ 片側 → 反対側 → 正面 と首を振る
+ */
+export function npcLookYaw(seed: number, idx: number, t: number): number {
+  const slot = CONFIG.npcLookSlotSec;
+  const tt = t + hash01(seed, idx, -1) * slot;
+  const k = Math.floor(tt / slot);
+  if (hash01(seed, idx, k) >= CONFIG.npcLookChance) return 0;
+  const u = (tt - k * slot) / CONFIG.npcLookSec;
+  if (u >= 1) return 0;
+  const dir = hash01(seed, idx, k + 0x4000) < 0.5 ? -1 : 1;
+  const amp =
+    CONFIG.npcLookYawMin + hash01(seed, idx, k + 0x8000) * (CONFIG.npcLookYawMax - CONFIG.npcLookYawMin);
+  // 左右それぞれで少し止まって見るように、正弦波の山をつぶす
+  return dir * amp * Math.max(-1, Math.min(1, 1.5 * Math.sin(u * Math.PI * 2)));
+}

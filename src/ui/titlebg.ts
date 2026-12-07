@@ -1,9 +1,9 @@
 import * as THREE from 'three';
 import { AVATAR_PALETTE, COLORS } from '../config';
-import { makeCapsule } from '../game/world';
+import { animateCapsule, makeCapsule } from '../game/world';
 
 interface Walker {
-  mesh: THREE.Mesh;
+  mesh: THREE.Group;
   x: number;
   z: number;
   tx: number;
@@ -111,6 +111,7 @@ export class TitleBackdrop {
       wk.mesh.position.x = wk.x;
       wk.mesh.position.z = wk.z;
       wk.mesh.rotation.y = Math.atan2(dx, dz);
+      animateCapsule(wk.mesh, dt);
     }
     // カメラはゆっくり左右に振りながら店内を見渡す
     const a = Math.sin(this.t * 0.12) * 0.5;

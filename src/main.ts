@@ -1,5 +1,7 @@
 import { createNet } from './net';
 import { Game } from './game/game';
+import { loadMouseModel } from './game/mouseModel';
+import { CAPSULE_Y } from './game/world';
 import { Lobby } from './ui/lobby';
 import { StageEditor } from './ui/editor';
 import { LogMonitor } from './ui/monitor';
@@ -11,7 +13,8 @@ import { roundLabel } from './ui/text';
 async function boot(): Promise<void> {
   const app = document.getElementById('app')!;
   const net = createNet();
-  await net.ready();
+  // ネズミのモデルは makeCapsule が同期的に使うので、画面を作る前に読み込んでおく
+  await Promise.all([net.ready(), loadMouseModel(CAPSULE_Y)]);
 
   const lobby = new Lobby(app, net);
   // ゲームパッドでのメニュー操作（アプリの寿命と同じ。ゲーム中の入力は Game 側の Controls が読む）

@@ -4,7 +4,7 @@ import type { NetAdapter } from '../net';
 import { registerCustomStage } from '../game/customStage';
 import { createNpcSims, type NpcSim } from '../game/npc';
 import { getStage, type StageDef } from '../game/stages';
-import { buildWorld, castRay, type MapData, type Spot } from '../game/world';
+import { buildWorld, castRay, type MapData, type Spot, type World } from '../game/world';
 import {
   isMouseInRound,
   TEAM_COLORS,
@@ -41,6 +41,8 @@ interface TurnWorld {
   mapData: MapData;
   spots: Spot[];
   npcs: NpcSim[];
+  /** まんびきサイドの初期位置（world.spawns） */
+  spawns: World['spawns'];
 }
 
 /** 連続するサンプルの間隔がこれより開いていたら補間せずワープ（ミリ秒） */
@@ -437,6 +439,7 @@ export class LogMonitor {
       mapData: world.mapData,
       spots: world.spots,
       npcs: createNpcSims(info.seed, stage.npcCount, world.nav),
+      spawns: world.spawns,
     };
     this.layoutCanvas();
   }
@@ -639,8 +642,8 @@ export class LogMonitor {
     if (!samples || samples.length === 0 || t < samples[0].t) {
       const role = this.info?.players?.[pid]?.role;
       if (!role || !this.isMouse(role) || !this.world) return null;
-      const spawn = this.world.stage.spawns[role === 'a1' || role === 'b1' ? 0 : 1];
-      return { t, x: spawn.x, z: spawn.z, ry: Math.PI, f: 0, flags: 0 };
+      const spawn = this.world.spawns[role === 'a1' || role === 'b1' ? 0 : 1];
+      return { t, x: spawn.x, z: spawn.z, ry: 0, f: spawn.floor, flags: 0 };
     }
     // t 以下の最後のサンプル（二分探索）
     let lo = 0;

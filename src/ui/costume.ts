@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { LABEL_LAYER, makeCapsule, makeNameLabel } from '../game/world';
+import { animateCapsule, LABEL_LAYER, makeCapsule, makeNameLabel, setCapsuleColor } from '../game/world';
 
 export interface CostumeMember {
   pid: string;
@@ -10,7 +10,7 @@ export interface CostumeMember {
 
 interface Figure {
   pid: string;
-  mesh: THREE.Mesh;
+  mesh: THREE.Group;
   label: THREE.Sprite;
   target: THREE.Color;
 }
@@ -93,9 +93,9 @@ export class CostumePreview {
       this.camera.updateProjectionMatrix();
     }
     for (const f of this.figures) {
-      const mat = f.mesh.material as THREE.MeshStandardMaterial;
-      mat.color.lerp(f.target, Math.min(1, dt * 6));
+      setCapsuleColor(f.mesh, f.target.getHex(), Math.min(1, dt * 6));
       f.mesh.rotation.y += dt * 0.8;
+      animateCapsule(f.mesh, dt);
     }
     this.renderer.render(this.scene, this.camera);
   };
@@ -118,8 +118,12 @@ export class CostumePreview {
 }
 
 function disposeFigure(f: Figure): void {
-  f.mesh.geometry.dispose();
-  (f.mesh.material as THREE.Material).dispose();
+  f.mesh.traverse((o) => {
+    if (o instanceof THREE.Mesh) {
+      o.geometry.dispose();
+      (o.material as THREE.Material).dispose();
+    }
+  });
   f.label.material.map?.dispose();
   f.label.material.dispose();
 }
