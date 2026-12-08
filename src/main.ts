@@ -1,10 +1,12 @@
 import { createNet } from './net';
 import { Game } from './game/game';
 import { loadMouseModel } from './game/mouseModel';
+import { loadStoreModules } from './game/storeModules';
 import { CAPSULE_Y } from './game/world';
 import { Lobby } from './ui/lobby';
 import { StageEditor } from './ui/editor';
 import { LogMonitor } from './ui/monitor';
+import { ModuleCatalog } from './ui/moduleCatalog';
 import { PadNav } from './ui/padnav';
 import { CONFIG } from './config';
 import { isStalePhase, type PhaseState } from './types';
@@ -14,7 +16,12 @@ async function boot(): Promise<void> {
   const app = document.getElementById('app')!;
   const net = createNet();
   // ネズミのモデルは makeCapsule が同期的に使うので、画面を作る前に読み込んでおく
-  await Promise.all([net.ready(), loadMouseModel(CAPSULE_Y)]);
+  // 店内モジュール（棚・商品など）も先に読み込む。読み込めなくても遊べる（棚が従来の箱の表示になる）
+  await Promise.all([
+    net.ready(),
+    loadMouseModel(CAPSULE_Y),
+    loadStoreModules().catch((e) => console.warn('店内モジュールを読み込めませんでした（棚は箱で表示します）', e)),
+  ]);
 
   const lobby = new Lobby(app, net);
   // ゲームパッドでのメニュー操作（アプリの寿命と同じ。ゲーム中の入力は Game 側の Controls が読む）
@@ -48,6 +55,18 @@ async function boot(): Promise<void> {
     monitor = new LogMonitor(app, net, () => {
       monitor?.dispose();
       monitor = null;
+      lobby.show();
+    });
+  };
+
+  // モジュール一覧（タイトル画面から開く。店内モジュールを並べて眺める。閉じるとタイトルに戻る）
+  let catalog: ModuleCatalog | null = null;
+  lobby.onOpenModules = () => {
+    if (catalog) return;
+    lobby.hide();
+    catalog = new ModuleCatalog(app, () => {
+      catalog?.dispose();
+      catalog = null;
       lobby.show();
     });
   };

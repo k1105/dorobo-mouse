@@ -1,6 +1,7 @@
 import { CONFIG, PRICE_TIERS } from '../config';
 import {
   cleanText,
+  isProp,
   loadStages,
   newStageData,
   newStageId,
@@ -18,6 +19,7 @@ import {
   type CustomStageData,
 } from '../game/customStage';
 import type { Side } from '../game/stages';
+import { STORE_CATS } from '../game/storeCats';
 import { TestPlay, type TestRole } from '../game/testplay';
 import { CAM_HFOV_DEG, CAM_RANGE, castRay, WALL_T } from '../game/world';
 
@@ -67,10 +69,45 @@ const PAD_TOP = 1.9;
 const FOV_RAYS = 72;
 const UNDO_MAX = 100;
 
+/**
+ * 棚の種類（右パネルのボタン）。データ上は CustomShelf の kind と low の組み合わせ:
+ * tall=高い棚（kind なし。盗める面が1つなら壁面ケース、それ以外はゴンドラの見た目） / island=平台（low）/ ほかは kind そのまま
+ */
+type KindChoice = 'tall' | 'gondola' | 'wall' | 'island' | 'register' | 'basket';
+
+const KIND_CHOICES: readonly { id: KindChoice; name: string; note: string }[] = [
+  { id: 'tall', name: '高い棚', note: '見た目はおまかせ（壁際は壁面ケース）' },
+  { id: 'gondola', name: 'ゴンドラ', note: '両面の棚。端にエンド看板' },
+  { id: 'wall', name: '壁面ケース', note: '片面＋背板＋上の看板' },
+  { id: 'island', name: '平台', note: '低い。視線は通る' },
+  { id: 'register', name: 'レジ台', note: '小物。盗めない・視線は通る' },
+  { id: 'basket', name: 'カゴ置き場', note: '小物。盗めない・視線は通る' },
+];
+
+function kindChoiceOf(s: CustomShelf): KindChoice {
+  return s.kind ?? (s.low ? 'island' : 'tall');
+}
+
+/** 棚の種類を変える。小物にしたときは棚だけの設定（盗める面・売り場・看板・ラベル）を落とす */
+function applyKindChoice(s: CustomShelf, k: KindChoice): void {
+  delete s.kind;
+  s.low = k === 'island' || k === 'register' || k === 'basket';
+  if (k === 'gondola' || k === 'wall' || k === 'register' || k === 'basket') s.kind = k;
+  if (isProp(s)) {
+    delete s.off;
+    delete s.cat;
+    delete s.sign;
+    s.label = '';
+    s.tier = TIER_RANDOM;
+  }
+}
+
+const PROP_NAMES: Record<string, string> = { register: 'レジ', basket: 'カゴ' };
+
 const TOOL_HINTS: Record<Tool, string> = {
   select:
     'クリックで選択、ドラッグで移動。棚は四隅の□で大きさ、カメラは注視点の○で向きを変える。出口（緑）もドラッグで動く。Delete で削除',
-  shelf: '空いているマスをドラッグして棚を描く（料金帯と高さは右のパネルで選ぶ）。描いた棚はクリックで選択でき、ドラッグで移動、四隅の□で大きさを変えられる',
+  shelf: '空いているマスをドラッグして棚を描く（料金帯・種類・売り場は右のパネルで選ぶ。レジ台などの小物も同じように描く）。描いた棚はクリックで選択でき、ドラッグで移動、四隅の□で大きさを変えられる',
   cam: '置きたい場所から、映したい場所（注視点）までドラッグ。置いたカメラはドラッグで移動、注視点の○で向きを変えられる',
   erase: '棚・カメラをクリック（またはなぞる）と消える',
 };
@@ -105,7 +142,9 @@ export class StageEditor {
   private tool: Tool = 'shelf';
   /** これから描く棚の料金帯と高さ（棚を選択するとその棚の値に合わせる） */
   private brushTier = PRICE_TIERS.length - 1;
-  private brushLow = false;
+  private brushKind: KindChoice = 'tall';
+  /** これから描く棚の売り場（'' はおまかせ） */
+  private brushCat = '';
   private sel: Sel | null = null;
   private drag: Drag | null = null;
   private undoStack: string[] = [];
@@ -488,28 +527,43 @@ export class StageEditor {
     }
     const shelf = sel?.kind === 'shelf' ? d.shelves[sel.i] : undefined;
     const tier = shelf ? shelf.tier : this.brushTier;
-    const low = shelf ? shelf.low : this.brushLow;
+    const kind = shelf ? kindChoiceOf(shelf) : this.brushKind;
+    const prop = kind === 'register' || kind === 'basket';
+    const cat = shelf ? (shelf.cat ?? '') : this.brushCat;
     const tierBtn = (i: number, name: string, range: string, swatch: string) => `
       <button class="ed-tier ${tier === i ? 'selected' : ''}" data-tier="${i}">
         <i ${swatch}></i><b>${name}</b><small>${range}</small>
       </button>`;
     el.innerHTML = `
-      <h3 class="section-title">${shelf ? `選択中の棚 <small>${shelf.w}×${shelf.h}マス</small>` : '棚ブラシ <small>これから描く棚</small>'}</h3>
-      <div class="ed-tiers">
+      <h3 class="section-title">${shelf ? `選択中の${prop ? '小物' : '棚'} <small>${shelf.w}×${shelf.h}マス</small>` : '棚ブラシ <small>これから描く棚</small>'}</h3>
+      ${
+        prop
+          ? ''
+          : `<div class="ed-tiers">
         ${PRICE_TIERS.map((t, i) => tierBtn(i, t.name, tierRange(i), `style="background:${hex(t.color)}"`)).join('')}
         ${tierBtn(TIER_RANDOM, 'おまかせ', '毎回ランダム', 'class="rnd"')}
-      </div>
+      </div>`
+      }
       <div class="ed-kinds">
-        <button class="ed-kind ${low ? '' : 'selected'}" data-low="0"><b>高い棚</b><small>カメラの視線を遮る</small></button>
-        <button class="ed-kind ${low ? 'selected' : ''}" data-low="1"><b>平台</b><small>低い。視線は通る</small></button>
+        ${KIND_CHOICES.map((k) => `<button class="ed-kind ${kind === k.id ? 'selected' : ''}" data-kind="${k.id}"><b>${k.name}</b><small>${k.note}</small></button>`).join('')}
       </div>
-      ${shelf ? '<p class="lobby-note dim">盗める面は、マップ上で棚の四方に出る ○／× を押して切り替える（× の面には商品もスポットも付かない）</p>' : ''}
       ${
-        shelf
-          ? `<label class="ed-field"><span>ラベル <small>マップに表示（省略可）</small></span><input id="ed-label" maxlength="${STAGE_LIMITS.maxLabel}" placeholder="例: 精肉" value="${esc(shelf.label)}" /></label>
-             <button class="btn ed-danger" id="ed-del-sel">この棚を削除</button>`
+        prop
+          ? '<p class="lobby-note dim">小物は通れない障害物。商品も盗みスポットも無く、低いのでカメラの視線は通る</p>'
+          : `<label class="ed-field"><span>売り場 <small>並ぶ商品と看板の見た目</small></span>
+        <select id="ed-cat">
+          <option value="">おまかせ（ラベルから決める）</option>
+          ${STORE_CATS.map((c) => `<option value="${c.id}" ${cat === c.id ? 'selected' : ''}>${c.name}</option>`).join('')}
+        </select></label>`
+      }
+      ${shelf && !prop ? `<label class="ed-check"><input type="checkbox" id="ed-sign" ${shelf.sign === false ? '' : 'checked'} /> 看板を出す</label>` : ''}
+      ${shelf && !prop ? '<p class="lobby-note dim">盗める面は、マップ上で棚の四方に出る ○／× を押して切り替える（× の面には商品もスポットも付かない）</p>' : ''}
+      ${
+        shelf && !prop
+          ? `<label class="ed-field"><span>ラベル <small>マップと看板に表示（省略可）</small></span><input id="ed-label" maxlength="${STAGE_LIMITS.maxLabel}" placeholder="例: 精肉" value="${esc(shelf.label)}" /></label>`
           : ''
       }
+      ${shelf ? `<button class="btn ed-danger" id="ed-del-sel">この${prop ? '小物' : '棚'}を削除</button>` : ''}
     `;
     el.querySelectorAll<HTMLButtonElement>('.ed-tier').forEach((b) => {
       b.onclick = () => {
@@ -520,15 +574,39 @@ export class StageEditor {
     });
     el.querySelectorAll<HTMLButtonElement>('.ed-kind').forEach((b) => {
       b.onclick = () => {
-        this.brushLow = b.dataset.low === '1';
-        if (shelf) this.commit(() => (shelf.low = this.brushLow));
+        this.brushKind = b.dataset.kind as KindChoice;
+        if (shelf) this.commit(() => applyKindChoice(shelf, this.brushKind));
         this.renderSelPanel();
       };
     });
+    const catSel = el.querySelector<HTMLSelectElement>('#ed-cat');
+    if (catSel) {
+      catSel.onchange = () => {
+        this.brushCat = catSel.value;
+        if (shelf) {
+          this.commit(() => {
+            if (catSel.value) shelf.cat = catSel.value;
+            else delete shelf.cat;
+          });
+        }
+      };
+    }
+    const signBox = el.querySelector<HTMLInputElement>('#ed-sign');
+    if (signBox && shelf) {
+      signBox.onchange = () => {
+        this.commit(() => {
+          if (signBox.checked) delete shelf.sign;
+          else shelf.sign = false;
+        });
+      };
+    }
     if (shelf) {
-      this.bindText(this.q<HTMLInputElement>('#ed-label'), (v) => {
-        shelf.label = cleanText(v, STAGE_LIMITS.maxLabel);
-      });
+      const labelIn = el.querySelector<HTMLInputElement>('#ed-label');
+      if (labelIn) {
+        this.bindText(labelIn, (v) => {
+          shelf.label = cleanText(v, STAGE_LIMITS.maxLabel);
+        });
+      }
       this.q<HTMLButtonElement>('#ed-del-sel').onclick = () => this.deleteSelection();
     }
   }
@@ -536,12 +614,14 @@ export class StageEditor {
   private renderInfoPanel(): void {
     const d = this.cur;
     const check = validateStage(d);
+    const shelves = d.shelves.filter((s) => !isProp(s));
+    const propCount = d.shelves.length - shelves.length;
     const chips =
       PRICE_TIERS.map(
         (t, i) =>
-          `<span class="ed-chip"><i style="background:${hex(t.color)}"></i>${t.name} ${d.shelves.filter((s) => s.tier === i).length}</span>`,
+          `<span class="ed-chip"><i style="background:${hex(t.color)}"></i>${t.name} ${shelves.filter((s) => s.tier === i).length}</span>`,
       ).join('') +
-      `<span class="ed-chip"><i class="rnd"></i>おまかせ ${d.shelves.filter((s) => s.tier < 0).length}</span>`;
+      `<span class="ed-chip"><i class="rnd"></i>おまかせ ${shelves.filter((s) => s.tier < 0).length}</span>`;
     const issues = [
       ...check.errors.map((e) => `<p class="ed-issue err">⛔ ${esc(e)}</p>`),
       ...check.warnings.map((w) => `<p class="ed-issue warn">⚠️ ${esc(w)}</p>`),
@@ -549,7 +629,7 @@ export class StageEditor {
     const blocked = check.errors.length > 0;
     this.q<HTMLDivElement>('#ed-info-panel').innerHTML = `
       <h3 class="section-title">チェックとテスト</h3>
-      <p class="ed-stats">棚 <b>${d.shelves.length}</b>個（盗みスポット <b>${spotCells(d).length}</b>か所）・カメラ <b>${d.cams.length}</b>台・NPC <b>${d.npcCount}</b>人</p>
+      <p class="ed-stats">棚 <b>${shelves.length}</b>個（盗みスポット <b>${spotCells(d).length}</b>か所）${propCount > 0 ? `・小物 <b>${propCount}</b>個` : ''}・カメラ <b>${d.cams.length}</b>台・NPC <b>${d.npcCount}</b>人</p>
       <div class="ed-chips">${chips}</div>
       ${issues}
       <p class="ed-issue ${blocked ? 'err' : 'ok'}">${
@@ -593,8 +673,11 @@ export class StageEditor {
     this.sel = sel;
     const shelf = sel?.kind === 'shelf' ? this.cur.shelves[sel.i] : undefined;
     if (shelf) {
-      this.brushTier = shelf.tier;
-      this.brushLow = shelf.low;
+      this.brushKind = kindChoiceOf(shelf);
+      if (!isProp(shelf)) {
+        this.brushTier = shelf.tier;
+        this.brushCat = shelf.cat ?? '';
+      }
     }
   }
 
@@ -673,7 +756,7 @@ export class StageEditor {
     if (canShelf) {
       if (sel?.kind === 'shelf' && d.shelves[sel.i]) {
         const s = d.shelves[sel.i];
-        for (const side of SIDES) {
+        for (const side of isProp(s) ? [] : SIDES) {
           const p = this.sideButton(s, side);
           if (Math.hypot(g.x - p.x, g.y - p.y) < p.r) return { kind: 'side', i: sel.i, side };
         }
@@ -846,7 +929,10 @@ export class StageEditor {
       const r = this.dragRect(drag);
       if (!this.overlaps(r, -1)) {
         // 描いた棚は選択しない（続けて料金帯を選び直して次の棚を描けるように、右パネルはブラシのままにする）
-        d.shelves.push({ ...r, tier: this.brushTier, low: this.brushLow, label: '' });
+        const shelf: CustomShelf = { ...r, tier: this.brushTier, low: false, label: '' };
+        applyKindChoice(shelf, this.brushKind);
+        if (this.brushCat && !isProp(shelf)) shelf.cat = this.brushCat;
+        d.shelves.push(shelf);
       }
     } else if (drag.kind === 'new-cam') {
       const c = drag.cam;
@@ -1062,11 +1148,12 @@ export class StageEditor {
       const y = Y(s.y) + 1;
       const w = s.w * c - 2;
       const h = s.h * c - 2;
+      const prop = isProp(s);
       ctx.globalAlpha = s.low ? 0.6 : 1;
-      ctx.fillStyle = s.tier >= 0 ? hex(PRICE_TIERS[s.tier].color) : '#8f96a3';
+      ctx.fillStyle = prop ? '#4d5564' : s.tier >= 0 ? hex(PRICE_TIERS[s.tier].color) : '#8f96a3';
       ctx.fillRect(x, y, w, h);
       ctx.globalAlpha = 1;
-      if (s.low) {
+      if (s.low && !prop) {
         ctx.setLineDash([4, 3]);
         ctx.strokeStyle = 'rgba(28, 28, 34, 0.8)';
         ctx.lineWidth = 1.5;
@@ -1082,15 +1169,16 @@ export class StageEditor {
         else if (side === 'w') ctx.fillRect(x, y, band, h);
         else ctx.fillRect(x + w - band, y, band, h);
       }
-      const text = s.label || (s.tier < 0 ? '?' : '');
+      const text = prop ? PROP_NAMES[s.kind ?? ''] : s.label || (s.tier < 0 ? '?' : '');
+      const textColor = prop ? '#e8ebf0' : '#1c1c22';
       if (text) {
         if (w >= h) {
-          label(text, x + w / 2, y + h / 2, fontPx, '#1c1c22', w - 2);
+          label(text, x + w / 2, y + h / 2, fontPx, textColor, w - 2);
         } else {
           ctx.save();
           ctx.translate(x + w / 2, y + h / 2);
           ctx.rotate(-Math.PI / 2);
-          label(text, 0, 0, fontPx, '#1c1c22', h - 2);
+          label(text, 0, 0, fontPx, textColor, h - 2);
           ctx.restore();
         }
       }
@@ -1143,7 +1231,7 @@ export class StageEditor {
         ctx.strokeRect(X(hx) - 4, Y(hy) - 4, 8, 8);
       }
       // 四方の「盗める面」切り替えボタン（○ = 盗める / × = 盗めない）
-      for (const side of SIDES) {
+      for (const side of isProp(s) ? [] : SIDES) {
         const p = this.sideButton(s, side);
         const on = !s.off?.includes(side);
         const r = p.r * c;
@@ -1175,7 +1263,8 @@ export class StageEditor {
       const r = this.dragRect(drag);
       const bad = this.overlaps(r, -1);
       ctx.globalAlpha = 0.55;
-      ctx.fillStyle = this.brushTier >= 0 ? hex(PRICE_TIERS[this.brushTier].color) : '#8f96a3';
+      const brushProp = this.brushKind === 'register' || this.brushKind === 'basket';
+      ctx.fillStyle = brushProp ? '#4d5564' : this.brushTier >= 0 ? hex(PRICE_TIERS[this.brushTier].color) : '#8f96a3';
       ctx.fillRect(X(r.x), Y(r.y), r.w * c, r.h * c);
       ctx.globalAlpha = 1;
       ctx.strokeStyle = bad ? '#ff5252' : '#ffb300';

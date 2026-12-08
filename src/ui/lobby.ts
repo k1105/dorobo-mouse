@@ -107,6 +107,8 @@ export class Lobby {
   onOpenEditor: (() => void) | null = null;
   /** タイトルの「ログモニター」が押されたときに呼ばれる（main.tsがモニターを開く） */
   onOpenMonitor: (() => void) | null = null;
+  /** タイトルの「モジュール一覧」が押されたときに呼ばれる（main.tsが一覧を開く） */
+  onOpenModules: (() => void) | null = null;
   /** 部屋の match.custom（自作ステージのデータ）。START 時に移動ログのメタ情報へ写す */
   private matchCustom: Record<string, unknown> = {};
   private unsubs: (() => void)[] = [];
@@ -179,6 +181,7 @@ export class Lobby {
           <div class="title-tools">
             <button class="btn title-editor" id="btn-title-editor">🛠 ステージエディタ</button>
             <button class="btn title-editor" id="btn-title-monitor">📼 ログモニター</button>
+            <button class="btn title-editor" id="btn-title-modules">🧩 モジュール一覧</button>
           </div>
         </div>
         <span class="mode-badge title-mode">${this.modeLabel()}</span>
@@ -192,6 +195,7 @@ export class Lobby {
     };
     this.root.querySelector<HTMLButtonElement>('#btn-title-editor')!.onclick = () => this.onOpenEditor?.();
     this.root.querySelector<HTMLButtonElement>('#btn-title-monitor')!.onclick = () => this.onOpenMonitor?.();
+    this.root.querySelector<HTMLButtonElement>('#btn-title-modules')!.onclick = () => this.onOpenModules?.();
   }
 
   private destroyBackdrop(): void {
@@ -907,7 +911,7 @@ export class Lobby {
    */
   private mapDataFor(stageId: string | undefined, seed: number): MapData {
     const scene = new THREE.Scene();
-    const world = buildWorld(scene, seed, getStage(stageId));
+    const world = buildWorld(scene, seed, getStage(stageId), { visuals: false });
     scene.traverse((o) => {
       if (o instanceof THREE.Mesh) {
         o.geometry.dispose();

@@ -424,7 +424,7 @@ export class LogMonitor {
     }
     const stage = getStage(info.stage);
     const scene = new THREE.Scene();
-    const world = buildWorld(scene, info.seed, stage);
+    const world = buildWorld(scene, info.seed, stage, { visuals: false });
     scene.traverse((o) => {
       if (o instanceof THREE.Mesh) {
         o.geometry.dispose();

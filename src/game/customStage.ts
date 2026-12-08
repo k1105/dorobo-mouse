@@ -8,7 +8,8 @@
  * w×h マスは壁の内側の広さ（壁の内面がマス目の外周に一致する）。
  */
 import { PRICE_TIERS } from '../config';
-import { GONDOLA_H, ISLAND_H, registerStage, type Rect, type ShelfDef, type Side, type StageDef } from './stages';
+import { GONDOLA_H, ISLAND_H, registerStage, type PropDef, type Rect, type ShelfDef, type Side, type StageDef } from './stages';
+import { isStoreCatId } from './storeCats';
 import { WALL_T } from './world';
 
 export interface CustomShelf {
@@ -27,6 +28,24 @@ export interface CustomShelf {
    * 省略時は全部の面が盗める（前が通路になっている部分だけ）
    */
   off?: Side[];
+  /**
+   * 種類。gondola=ゴンドラ（両面の棚） / wall=壁面ケース（片面＋背板＋上の看板） /
+   * register=レジ台 / basket=カゴ置き場（この2つは小物: 盗むものが無い障害物で、low は常に true）。
+   * 省略時は low なら平台、そうでなければ「高い棚」（盗める面が1つなら壁面ケース、それ以外はゴンドラの見た目になる）
+   */
+  kind?: ShelfKind;
+  /** 売り場（storeCats.ts の id。並ぶ商品と看板の見た目）。省略時はラベルの文字、無ければ棚の順番から決まる */
+  cat?: string;
+  /** false で看板を出さない（省略時は出す） */
+  sign?: false;
+}
+
+export type ShelfKind = 'gondola' | 'wall' | 'register' | 'basket';
+export const SHELF_KINDS: readonly ShelfKind[] = ['gondola', 'wall', 'register', 'basket'];
+
+/** 小物（レジ台・カゴ置き場）か。棚と同じ配列に入っているが、商品も盗みスポットも料金帯も無い */
+export function isProp(s: Pick<CustomShelf, 'kind'>): boolean {
+  return s.kind === 'register' || s.kind === 'basket';
 }
 
 /** 防犯カメラ。位置 (x,y) と注視点 (ax,ay)。0.5マス刻み */
@@ -146,6 +165,12 @@ export function normalizeStageData(raw: unknown): CustomStageData | null {
     // 空なら項目ごと省く（Firebase は undefined を拒否し、空配列は消す）
     const off = SIDES.filter((side) => list(s.off).includes(side));
     if (off.length > 0) shelf.off = off;
+    const kind = SHELF_KINDS.find((k) => k === s.kind);
+    if (kind) shelf.kind = kind;
+    if (isProp(shelf)) shelf.low = true; // 小物は低い（視線を遮らない）
+    else if (kind) shelf.low = false; // ゴンドラ・壁面ケースは高い
+    if (isStoreCatId(s.cat)) shelf.cat = s.cat;
+    if (s.sign === false) shelf.sign = false;
     shelves.push(shelf);
   }
 
@@ -223,7 +248,10 @@ function origin(data: CustomStageData): { ox: number; oz: number } {
 export function toStageDef(data: CustomStageData, id: string = data.id): StageDef {
   const { ox, oz } = origin(data);
   const occ = occupancy(data);
-  const shelves: ShelfDef[] = data.shelves.map((s) => {
+  const props: PropDef[] = data.shelves
+    .filter(isProp)
+    .map((s) => ({ minX: ox + s.x, maxX: ox + s.x + s.w, minZ: oz + s.y, maxZ: oz + s.y + s.h, kind: s.kind as PropDef['kind'] }));
+  const shelves: ShelfDef[] = data.shelves.filter((s) => !isProp(s)).map((s) => {
     const sides: Side[] = [];
     const spots: { x: number; z: number }[] = [];
     for (const side of SIDES) {
@@ -252,6 +280,10 @@ export function toStageDef(data: CustomStageData, id: string = data.id): StageDe
       spots,
     };
     if (s.tier >= 0) def.tier = s.tier;
+    if (s.low) def.style = 'island';
+    else if (s.kind === 'gondola' || s.kind === 'wall') def.style = s.kind;
+    if (s.cat) def.cat = s.cat;
+    if (s.sign === false) def.sign = false;
     return def;
   });
   // 壁は rect の線を中心に立つので、壁の内面がマス目の外周に一致するよう半分だけ外に広げる
@@ -267,6 +299,7 @@ export function toStageDef(data: CustomStageData, id: string = data.id): StageDe
         y: 0,
         rect,
         shelves,
+        ...(props.length > 0 ? { props } : {}),
         cams: data.cams.map((c) => ({ x: ox + c.x, z: oz + c.y, aimX: ox + c.ax, aimZ: oz + c.ay })),
         exit: { x: ox + data.exit.x + data.exit.w / 2, halfW: data.exit.w / 2 },
       },
@@ -421,7 +454,7 @@ export function validateStage(data: CustomStageData): StageCheck {
     if (!connected) errors.push('出口まで行けません（棚で塞がっています）');
   }
 
-  if (data.shelves.length === 0) warnings.push('棚がありません（盗む商品がありません）');
+  if (!data.shelves.some((s) => !isProp(s))) warnings.push('棚がありません（盗む商品がありません）');
   else if (spotCells(data).length === 0) warnings.push('盗める棚がありません（棚の前に通路がありません）');
   if (data.cams.length === 0) warnings.push('カメラがありません（監視サイドが店内を見られません）');
 

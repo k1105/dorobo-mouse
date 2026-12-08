@@ -28,6 +28,24 @@ export interface ShelfDef {
   tier?: number;
   /** 盗みスポットの位置を直接指定する（ステージエディタ製）。未指定なら sides に沿って自動配置する */
   spots?: { x: number; z: number }[];
+  /**
+   * 見た目の種類（storeBuild.ts）。gondola=両面の棚 / wall=壁面ケース / island=平台。
+   * 未指定は高さと盗める面から決まる（低い=平台 / 高くて盗める面が1つ=壁面ケース / それ以外=ゴンドラ）
+   */
+  style?: 'gondola' | 'wall' | 'island';
+  /** 売り場（storeCats.ts の id。並ぶ商品と看板の見た目）。未指定はラベルの文字、無ければ棚の順番から決まる */
+  cat?: string;
+  /** false にすると看板を出さない */
+  sign?: boolean;
+}
+
+/** 小物（レジ台・カゴ置き場）。通れない障害物だが、低いのでカメラの視線は遮らず、盗むものも無い */
+export interface PropDef {
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+  kind: 'register' | 'basket';
 }
 
 /** 防犯カメラ。位置と注視点（死角設計はここを調整する） */
@@ -47,6 +65,8 @@ export interface FloorDef {
   /** 床の範囲。外周には壁（1F）または手すり（上階）が立つ */
   rect: Rect;
   shelves: ShelfDef[];
+  /** 小物（省略可） */
+  props?: PropDef[];
   cams: CamDef[];
   /** 出口（minZ側の壁の隙間）。1Fのみ */
   exit?: { x: number; halfW: number };

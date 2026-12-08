@@ -1908,6 +1908,19 @@ body,
 .editor input:focus {
   border-color: #ffb300;
 }
+.editor select {
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid #3a4453;
+  background: #0f1319;
+  color: #eee;
+  font-size: 14px;
+  font-family: inherit;
+  outline: none;
+}
+.editor select:focus {
+  border-color: #ffb300;
+}
 .editor input[type='number'] {
   width: 64px;
 }
@@ -2294,4 +2307,158 @@ body,
   font-variant-numeric: tabular-nums;
   color: #9aa3b2;
   flex: none;
+}
+
+/* =========================================================
+   モジュール一覧（タイトル画面から開く。横長PC前提）
+   左: モジュールの一覧 / 中央: 3D ビュー / 右: 選んだモジュールの説明
+   ========================================================= */
+.modcat {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  background: linear-gradient(#171b23, #10131a);
+  color: #e9ecf1;
+}
+.mc-top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  padding: 10px 16px;
+  border-bottom: 1px solid #2c3442;
+}
+.mc-title {
+  font-size: 18px;
+  font-weight: 800;
+}
+.mc-hint {
+  flex: 1;
+  font-size: 12px;
+  color: #8a93a3;
+}
+.mc-tiers {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: #b6bdc9;
+}
+.mc-tier {
+  width: 22px;
+  height: 22px;
+  border: 2px solid transparent;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.mc-tier.selected {
+  border-color: #fff;
+}
+.mc-body {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 230px minmax(0, 1fr) 320px;
+}
+.mc-list,
+.mc-detail {
+  min-height: 0;
+  padding: 14px;
+  overflow-y: auto;
+  background: rgba(30, 36, 48, 0.6);
+}
+.mc-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  border-right: 1px solid #2c3442;
+}
+.mc-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  border-left: 1px solid #2c3442;
+  font-size: 13px;
+  line-height: 1.6;
+  color: #d6dbe4;
+}
+.mc-view {
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+.mc-view canvas {
+  display: block;
+}
+.mc-group {
+  margin-top: 10px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #ffb300;
+}
+.mc-group:first-child {
+  margin-top: 0;
+}
+.mc-item {
+  display: flex;
+  flex-direction: column;
+  padding: 6px 9px;
+  border: 1px solid #3a4453;
+  border-radius: 8px;
+  background: #1a2029;
+  color: #d6dbe4;
+  font-size: 13px;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.mc-item small {
+  font-size: 11px;
+  color: #8a93a3;
+}
+.mc-item.selected {
+  border-color: #ffb300;
+  background: #2b2717;
+}
+.mc-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.mc-table th {
+  width: 64px;
+  padding: 3px 8px 3px 0;
+  font-weight: 400;
+  text-align: left;
+  vertical-align: top;
+  color: #8a93a3;
+  white-space: nowrap;
+}
+.mc-table td {
+  padding: 3px 0;
+}
+.mc-detail code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: #0f1319;
+  color: #ffd166;
+  font-size: 12px;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.mc-sub {
+  font-size: 12px;
+  font-weight: 700;
+  color: #b6bdc9;
+}
+.mc-anchors {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12px;
+}
+.mc-dim {
+  font-size: 12px;
+  color: #8a93a3;
 }

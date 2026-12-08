@@ -1363,9 +1363,15 @@ export class Game {
 /** メッシュ・スプライトのGPU資源を解放する（scene.traverse / Object3D.traverse 用） */
 function disposeObject(obj: THREE.Object3D): void {
   if (obj instanceof THREE.Mesh) {
+    // 売り場の棚・商品（InstancedMesh）は、インスタンスごとの行列・色のバッファも解放する
+    if (obj instanceof THREE.InstancedMesh) obj.dispose();
     obj.geometry.dispose();
     const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-    for (const m of mats) m.dispose();
+    for (const m of mats) {
+      // 床の市松・看板の文字のテクスチャ（ワールドごとに作る）
+      (m as THREE.MeshStandardMaterial).map?.dispose();
+      m.dispose();
+    }
   } else if (obj instanceof THREE.Sprite) {
     obj.material.map?.dispose();
     obj.material.dispose();

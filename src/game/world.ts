@@ -4,6 +4,9 @@ import { mulberry32, shuffled } from './rng';
 import { NavGrid, type NavLayer, type NavLink } from './nav';
 import { mouseModel } from './mouseModel';
 import type { RampDef, Rect, ShelfDef, Side, StageDef } from './stages';
+import { StoreBuilder } from './storeBuild';
+import { resolveStoreCat } from './storeCats';
+import { storeModulesReady } from './storeModules';
 
 export type { Rect, Side } from './stages';
 
@@ -54,6 +57,8 @@ export interface FloorMapData {
   rect: Rect;
   exit?: { x: number; halfW: number };
   shelves: ShelfDraw[];
+  /** 小物（レジ台・カゴ置き場）。通れないが、盗むものは無く視線も遮らない */
+  props: Rect[];
   /** カメラの視線を遮る矩形（壁 + 背の高い棚。平台は遮らない） */
   occluders: Rect[];
   cams: CamInfo[];
@@ -227,8 +232,47 @@ function rampTopPoint(r: RampDef, dist: number): { x: number; z: number } {
   return { x: rect.minX + dist, z: cz };
 }
 
-export function buildWorld(scene: THREE.Scene, seed: number, stage: StageDef): World {
+/** 売り場の床（赤白の市松。1 マス = 1 枚） */
+const FLOOR_RED = '#e8482e';
+const FLOOR_WHITE = '#f5f1e8';
+/** 売り場の壁の色（モジュールの見た目に合わせた青） */
+const STORE_WALL = 0x1f47b5;
+
+/** 市松模様の床のマテリアル。(minX, maxZ) は床板の角のワールド座標で、タイルの境目をマス目（整数座標）に合わせる */
+function checkerFloorMaterial(w: number, d: number, minX: number, maxZ: number): THREE.MeshStandardMaterial {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 64;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = FLOOR_WHITE;
+  ctx.fillRect(0, 0, 64, 64);
+  ctx.fillStyle = FLOOR_RED;
+  ctx.fillRect(0, 0, 32, 32);
+  ctx.fillRect(32, 32, 32, 32);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.magFilter = THREE.NearestFilter;
+  tex.anisotropy = 4;
+  // テクスチャ 1 枚 = 2×2 マス。床板（rotation.x=-π/2）の v はワールド -z の向き
+  tex.repeat.set(w / 2, d / 2);
+  tex.offset.set(minX / 2, -maxZ / 2);
+  return new THREE.MeshStandardMaterial({ map: tex, roughness: 0.9 });
+}
+
+/**
+ * ステージからワールド（当たり判定・盗みスポット・カメラ・歩行グリッド・マップ用データ）と、その見た目を作る。
+ * opts.visuals=false は見た目を箱だけで済ませる（マップ用データだけが欲しいロビー・ログモニター用）。
+ * 既定では店内モジュール（storeModules.ts）で売り場を組み立て、モジュール集を読み込めていなければ箱の表示になる
+ */
+export function buildWorld(
+  scene: THREE.Scene,
+  seed: number,
+  stage: StageDef,
+  opts: { visuals?: boolean } = {},
+): World {
+  const dressed = opts.visuals !== false && storeModulesReady();
   const floors: FloorInfo[] = [];
+  const floorProps: Rect[][] = [];
   const floorOccluders: Rect[][] = [];
   const floorShelfDraws: ShelfDraw[][] = [];
   const floorCamInfos: CamInfo[][] = [];
@@ -270,11 +314,13 @@ export function buildWorld(scene: THREE.Scene, seed: number, stage: StageDef): W
   const camFovMeshes: THREE.Mesh[] = [];
   const camBallGeo = new THREE.SphereGeometry(0.35, 16, 12);
   const poleMat = new THREE.MeshStandardMaterial({ color: 0x555555 });
-  const wallMat = new THREE.MeshStandardMaterial({ color: COLORS.wall });
+  const wallMat = new THREE.MeshStandardMaterial({ color: dressed ? STORE_WALL : COLORS.wall });
   const floorMat = new THREE.MeshStandardMaterial({ color: COLORS.floor });
 
   // スロープの手すりはどのフロアでも障害物（横から坂に入れない・坂の脇に立ち入れない）
   const railRects = stage.ramps.flatMap(rampRails);
+  // 売り場の見た目の割り当て（売り場・商品の並び）に使う棚の通し番号。seed に依らないので毎ターン同じ見た目になる
+  let shelfIndex = 0;
 
   stage.floors.forEach((f, fi) => {
     const obstacles: Rect[] = [...railRects];
@@ -285,8 +331,13 @@ export function buildWorld(scene: THREE.Scene, seed: number, stage: StageDef): W
     const cz = (f.rect.minZ + f.rect.maxZ) / 2;
 
     // 床。1Fは一枚板、上階はスロープの吹き抜けを避けた板
+    // 売り場の見た目（棚・小物・出口のゲート）はフロアごとにまとめて組み立てる
+    const store = dressed ? new StoreBuilder() : null;
     if (fi === 0) {
-      const floor = new THREE.Mesh(new THREE.PlaneGeometry(fw + 2, fd + 2), floorMat);
+      const floor = new THREE.Mesh(
+        new THREE.PlaneGeometry(fw + 2, fd + 2),
+        dressed ? checkerFloorMaterial(fw + 2, fd + 2, cx - (fw + 2) / 2, cz + (fd + 2) / 2) : floorMat,
+      );
       floor.rotation.x = -Math.PI / 2;
       floor.position.set(cx, f.y, cz);
       addMesh(floor, fi);
@@ -309,13 +360,29 @@ export function buildWorld(scene: THREE.Scene, seed: number, stage: StageDef): W
       const color = priceTierColor(item.price);
       const w = s.maxX - s.minX;
       const d = s.maxZ - s.minZ;
-      const mesh = new THREE.Mesh(
-        new THREE.BoxGeometry(w, s.h, d),
-        new THREE.MeshStandardMaterial({ color }),
-      );
-      mesh.position.set((s.minX + s.maxX) / 2, f.y + s.h / 2, (s.minZ + s.maxZ) / 2);
-      addMesh(mesh, fi);
       const rect: Rect = { minX: s.minX, maxX: s.maxX, minZ: s.minZ, maxZ: s.maxZ };
+      const index = shelfIndex++;
+      if (store) {
+        store.shelf({
+          rect,
+          y: f.y,
+          style: s.style ?? (s.h < 1.8 ? 'island' : s.sides.length === 1 ? 'wall' : 'gondola'),
+          sides: s.sides,
+          tier: color,
+          cat: resolveStoreCat(s.cat, s.label, index),
+          label: s.label,
+          sign: s.sign !== false,
+          seed: 0x51ed270b ^ Math.imul(index + 1, 0x9e3779b1),
+          floor: f.rect,
+        });
+      } else {
+        const mesh = new THREE.Mesh(
+          new THREE.BoxGeometry(w, s.h, d),
+          new THREE.MeshStandardMaterial({ color }),
+        );
+        mesh.position.set((s.minX + s.maxX) / 2, f.y + s.h / 2, (s.minZ + s.maxZ) / 2);
+        addMesh(mesh, fi);
+      }
       obstacles.push(rect);
       if (s.h >= 1.8) occluders.push(rect); // 平台は低いのでカメラの視線を遮らない
       shelfDraws.push({ rect, color, label: s.label, item });
@@ -326,7 +393,7 @@ export function buildWorld(scene: THREE.Scene, seed: number, stage: StageDef): W
         const horizontal = side === 'n' || side === 's';
         const from = horizontal ? s.minX : s.minZ;
         const to = horizontal ? s.maxX : s.maxZ;
-        for (let p = from + 0.6; p <= to - 0.6; p += 1.2) {
+        for (let p = from + 0.6; !store && p <= to - 0.6; p += 1.2) {
           const deco = new THREE.Mesh(
             decoGeo,
             new THREE.MeshStandardMaterial({
@@ -354,6 +421,25 @@ export function buildWorld(scene: THREE.Scene, seed: number, stage: StageDef): W
         spots.push({ idx: spots.length, x: p.x, z: p.z, floor: fi, item });
       }
     }
+
+    // 小物（レジ台・カゴ置き場）。通れないが低いので視線は通り、商品もスポットも無い
+    const props: Rect[] = [];
+    for (const p of f.props ?? []) {
+      const rect: Rect = { minX: p.minX, maxX: p.maxX, minZ: p.minZ, maxZ: p.maxZ };
+      obstacles.push(rect);
+      props.push(rect);
+      if (store) {
+        store.prop(p.kind, rect, f.y);
+      } else {
+        const mesh = new THREE.Mesh(
+          new THREE.BoxGeometry(p.maxX - p.minX, 0.9, p.maxZ - p.minZ),
+          new THREE.MeshStandardMaterial({ color: 0x8a8f99 }),
+        );
+        mesh.position.set((p.minX + p.maxX) / 2, f.y + 0.45, (p.minZ + p.maxZ) / 2);
+        addMesh(mesh, fi);
+      }
+    }
+    floorProps.push(props);
 
     // 外周の壁（1F。出口の隙間だけ空ける）／手すり（上階）
     const wallH = fi === 0 ? WALL_H : RAIL_H;
@@ -395,14 +481,19 @@ export function buildWorld(scene: THREE.Scene, seed: number, stage: StageDef): W
       const gate = new THREE.Mesh(new THREE.BoxGeometry(f.exit.halfW * 2, 2.4, 0.2), gateMat);
       gate.position.set(f.exit.x, f.y + 1.2, f.rect.minZ);
       addMesh(gate, fi);
-      const gatePostGeo = new THREE.BoxGeometry(0.25, 2.6, 0.25);
-      const gatePostMat = new THREE.MeshStandardMaterial({ color: COLORS.exit });
-      for (const side of [-1, 1]) {
-        const post = new THREE.Mesh(gatePostGeo, gatePostMat);
-        post.position.set(f.exit.x + side * f.exit.halfW, f.y + 1.3, f.rect.minZ);
-        addMesh(post, fi);
+      if (store) {
+        store.exit(f.exit.x, f.exit.halfW, f.rect.minZ, f.y);
+      } else {
+        const gatePostGeo = new THREE.BoxGeometry(0.25, 2.6, 0.25);
+        const gatePostMat = new THREE.MeshStandardMaterial({ color: COLORS.exit });
+        for (const side of [-1, 1]) {
+          const post = new THREE.Mesh(gatePostGeo, gatePostMat);
+          post.position.set(f.exit.x + side * f.exit.halfW, f.y + 1.3, f.rect.minZ);
+          addMesh(post, fi);
+        }
       }
     }
+    if (store) addMesh(store.build(), fi);
 
     // 防犯カメラ。赤い球で見える化（球はオンライン時に発光させるため個別マテリアル）
     const camInfos: CamInfo[] = [];
@@ -537,6 +628,7 @@ export function buildWorld(scene: THREE.Scene, seed: number, stage: StageDef): W
       rect: f.rect,
       exit: f.exit,
       shelves: floorShelfDraws[fi],
+      props: floorProps[fi],
       occluders: floorOccluders[fi],
       cams: floorCamInfos[fi],
     })),

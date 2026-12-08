@@ -188,6 +188,12 @@ export function drawMap(
       }
     }
 
+    // 小物（レジ台・カゴ置き場）。通れない場所として灰色で描く
+    ctx.fillStyle = '#6f7682';
+    for (const r of floor.props) {
+      ctx.fillRect(tx(r.minX, fi), tz(r.minZ, fi), (r.maxX - r.minX) * scale, (r.maxZ - r.minZ) * scale);
+    }
+
     // 棚（料金帯ごとに色分け + 売り場ラベル。作戦会議ではラベルの代わりにポイントだけ）
     for (const s of floor.shelves) {
       const w = (s.rect.maxX - s.rect.minX) * scale;
