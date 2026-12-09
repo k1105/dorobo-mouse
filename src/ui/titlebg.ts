@@ -1,33 +1,89 @@
 import * as THREE from 'three';
-import { AVATAR_PALETTE, COLORS } from '../config';
-import { animateCapsule, makeCapsule } from '../game/world';
+import { DEFAULT_STAGE_ID, getStage } from '../game/stages';
+import { buildWorld, UPPER_LAYER } from '../game/world';
 
-interface Walker {
-  mesh: THREE.Group;
-  x: number;
-  z: number;
-  tx: number;
-  tz: number;
-  speed: number;
-}
-
-const COUNT = 28;
-const AREA = 14;
+/** カメラが店の端から端まで横切るのにかかる秒数（往復で倍） */
+const SWEEP_SEC = 26;
+/** 商品配置の seed。タイトルは毎回同じ売り場を見せる */
+const SEED = 1;
+/** 網点の間隔（CSSピクセル） */
+const DOT_CELL = 6;
 
 /**
- * タイトル画面の背景。カラフルなカプセル（ネズミたち）が売り場の床をうろつく様子を、
- * ゆっくり回るカメラで眺める。前面のロゴとボタンは DOM で重ねる。
+ * 網点（ハーフトーン）のフィルター。売り場の映像そのものを、斜め45°に並んだ色つきの点に刷り直す。
+ * 点の大きさはその場所の暗さで決まり（暗いほど大きい）、点の間は同じ色を紙の色に寄せた淡い地にする。
+ */
+const HALFTONE_VERT = /* glsl */ `
+  varying vec2 vUv;
+  void main() {
+    vUv = uv;
+    gl_Position = vec4(position.xy, 0.0, 1.0);
+  }
+`;
+const HALFTONE_FRAG = /* glsl */ `
+  uniform sampler2D tScene;
+  uniform vec2 uRes;
+  uniform float uCell;
+  varying vec2 vUv;
+  const vec3 PAPER = vec3(1.0, 0.94, 0.80);
+  const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
+  vec3 vivid(vec3 c, float k) {
+    return clamp(mix(vec3(dot(c, LUMA)), c, k), 0.0, 1.0);
+  }
+  void main() {
+    const float S = 0.70710678;
+    mat2 rot = mat2(S, -S, S, S);
+    vec2 q = rot * (vUv * uRes) / uCell;
+    vec2 cell = floor(q) + 0.5;
+    vec2 centerUv = (transpose(rot) * (cell * uCell)) / uRes;
+    vec3 c = texture2D(tScene, centerUv).rgb;
+    vec3 here = texture2D(tScene, vUv).rgb;
+    float ink = 1.0 - dot(c, LUMA);
+    float r = 0.10 + 0.34 * sqrt(clamp(ink, 0.0, 1.0));
+    float aa = 0.75 / uCell;
+    float m = 1.0 - smoothstep(r - aa, r + aa, length(q - cell));
+    vec3 base = mix(vivid(here, 1.1), PAPER, 0.58);
+    vec3 dotCol = mix(vivid(c, 1.35), PAPER, 0.18);
+    gl_FragColor = vec4(mix(base, dotCol, m), 1.0);
+    #include <colorspace_fragment>
+  }
+`;
+
+/**
+ * タイトル画面の背景。ゲームと同じ売り場（ステージ）だけを組み立てて、ターン開始前のフィールドインサートと同じ
+ * 俯瞰（より売り場に寄せたもの）で、ゆっくり左右に行き来しながら見せる。ネズミや一般客は置かない。
+ * 映像は網点（ハーフトーン）のフィルターを通して出す。
+ * 前面のロゴとボタンは DOM で重ねる。
  */
 export class TitleBackdrop {
   readonly el: HTMLDivElement;
   private renderer: THREE.WebGLRenderer;
   private scene = new THREE.Scene();
-  private camera = new THREE.PerspectiveCamera(42, 16 / 9, 0.1, 100);
-  private walkers: Walker[] = [];
+  private camera = new THREE.PerspectiveCamera(50, 16 / 9, 0.1, 300);
+  private from = new THREE.Vector3();
+  private to = new THREE.Vector3();
+  private look = new THREE.Vector3();
+  /** 売り場をいったんここに描いてから、網点のフィルターを通して画面に出す */
+  private target = new THREE.WebGLRenderTarget(1, 1, { samples: 4 });
+  private postScene = new THREE.Scene();
+  private postCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+  private postMat = new THREE.ShaderMaterial({
+    uniforms: {
+      tScene: { value: null },
+      uRes: { value: new THREE.Vector2(1, 1) },
+      uCell: { value: DOT_CELL },
+    },
+    vertexShader: HALFTONE_VERT,
+    fragmentShader: HALFTONE_FRAG,
+    depthTest: false,
+    depthWrite: false,
+  });
   private raf = 0;
   private disposed = false;
   private last = performance.now();
   private t = 0;
+  private sizeW = 0;
+  private sizeH = 0;
 
   constructor() {
     this.el = document.createElement('div');
@@ -36,52 +92,29 @@ export class TitleBackdrop {
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
     this.el.appendChild(this.renderer.domElement);
 
-    this.scene.background = new THREE.Color(0x12151c);
-    this.scene.fog = new THREE.Fog(0x12151c, 14, 34);
-    this.scene.add(new THREE.HemisphereLight(0xffffff, 0x334, 1.2));
-    const dir = new THREE.DirectionalLight(0xffe2a8, 1.4);
-    dir.position.set(6, 12, 4);
-    this.scene.add(dir);
+    const stage = getStage(DEFAULT_STAGE_ID);
+    buildWorld(this.scene, SEED, stage);
+    this.camera.layers.enable(UPPER_LAYER);
 
-    const floor = new THREE.Mesh(
-      new THREE.PlaneGeometry(AREA * 2 + 20, AREA * 2 + 20),
-      new THREE.MeshStandardMaterial({ color: COLORS.floor }),
-    );
-    floor.rotation.x = -Math.PI / 2;
-    this.scene.add(floor);
+    this.postMat.uniforms.tScene.value = this.target.texture;
+    const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.postMat);
+    quad.frustumCulled = false;
+    this.postScene.add(quad);
 
-    // 棚をいくつか並べて売り場らしくする
-    const shelfGeo = new THREE.BoxGeometry(6, 2.2, 1.4);
-    for (let i = 0; i < 6; i++) {
-      const shelf = new THREE.Mesh(
-        shelfGeo,
-        new THREE.MeshStandardMaterial({ color: [0xe6b422, 0xbfc5cc, 0xcd7f32, 0x7fd4ef][i % 4] }),
-      );
-      shelf.position.set(((i % 3) - 1) * 8.5, 1.1, i < 3 ? -6 : 5);
-      this.scene.add(shelf);
-    }
+    // game.ts のフィールドインサート（1カット目）と同じ向きの構図を、売り場に寄せたもの:
+    // 店の手前上空を横切りながら中央を見る
+    const r = stage.floors[0].rect;
+    const cx = (r.minX + r.maxX) / 2;
+    const cz = (r.minZ + r.maxZ) / 2;
+    const w = r.maxX - r.minX;
+    const d = r.maxZ - r.minZ;
+    const topY = stage.floors[stage.floors.length - 1].y;
+    const h = Math.max(w, d) * 0.3 + topY;
+    this.from.set(cx - w * 0.3, h, cz + d * 0.5);
+    this.to.set(cx + w * 0.3, h, cz + d * 0.5);
+    this.look.set(cx, 0, cz - d * 0.05);
 
-    for (let i = 0; i < COUNT; i++) {
-      const color = AVATAR_PALETTE[i % AVATAR_PALETTE.length].hex;
-      const mesh = makeCapsule(color);
-      const w: Walker = {
-        mesh,
-        x: (Math.random() - 0.5) * AREA * 2,
-        z: (Math.random() - 0.5) * AREA,
-        tx: 0,
-        tz: 0,
-        speed: 1.2 + Math.random() * 1.4,
-      };
-      this.pickTarget(w);
-      this.scene.add(mesh);
-      this.walkers.push(w);
-    }
     this.raf = requestAnimationFrame(this.loop);
-  }
-
-  private pickTarget(w: Walker): void {
-    w.tx = (Math.random() - 0.5) * AREA * 2;
-    w.tz = (Math.random() - 0.5) * AREA;
   }
 
   private loop = (): void => {
@@ -93,44 +126,53 @@ export class TitleBackdrop {
     this.t += dt;
     const w = this.el.clientWidth || window.innerWidth;
     const h = this.el.clientHeight || window.innerHeight;
-    if (this.renderer.domElement.clientWidth !== w || this.renderer.domElement.clientHeight !== h) {
-      this.renderer.setSize(w, h);
+    // canvas は CSS で 100% に伸ばしてあるので、clientWidth ではなく前回設定した大きさと比べる
+    if (w !== this.sizeW || h !== this.sizeH) {
+      this.sizeW = w;
+      this.sizeH = h;
+      this.renderer.setSize(w, h, false);
+      const pr = this.renderer.getPixelRatio();
+      this.target.setSize(Math.round(w * pr), Math.round(h * pr));
+      this.postMat.uniforms.uRes.value.set(Math.round(w * pr), Math.round(h * pr));
+      this.postMat.uniforms.uCell.value = DOT_CELL * pr;
       this.camera.aspect = w / h;
       this.camera.updateProjectionMatrix();
     }
-    for (const wk of this.walkers) {
-      const dx = wk.tx - wk.x;
-      const dz = wk.tz - wk.z;
-      const d = Math.hypot(dx, dz);
-      if (d < 0.3) {
-        this.pickTarget(wk);
-        continue;
-      }
-      wk.x += (dx / d) * wk.speed * dt;
-      wk.z += (dz / d) * wk.speed * dt;
-      wk.mesh.position.x = wk.x;
-      wk.mesh.position.z = wk.z;
-      wk.mesh.rotation.y = Math.atan2(dx, dz);
-      animateCapsule(wk.mesh, dt);
-    }
-    // カメラはゆっくり左右に振りながら店内を見渡す
-    const a = Math.sin(this.t * 0.12) * 0.5;
-    this.camera.position.set(Math.sin(a) * 16, 5.5, Math.cos(a) * 16 + 2);
-    this.camera.lookAt(0, 0.8, 0);
+    // 端で折り返す往復（端では減速する）
+    const k = (1 - Math.cos((this.t / SWEEP_SEC) * Math.PI)) / 2;
+    this.camera.position.lerpVectors(this.from, this.to, k);
+    this.camera.lookAt(this.look);
+    this.renderer.setRenderTarget(this.target);
     this.renderer.render(this.scene, this.camera);
+    this.renderer.setRenderTarget(null);
+    this.renderer.render(this.postScene, this.postCam);
   };
 
   dispose(): void {
     this.disposed = true;
     cancelAnimationFrame(this.raf);
-    this.scene.traverse((o) => {
-      if (o instanceof THREE.Mesh) {
-        o.geometry.dispose();
-        (o.material as THREE.Material).dispose();
-      }
-    });
+    this.scene.traverse(disposeObject);
     this.scene.clear();
+    this.postScene.traverse(disposeObject);
+    this.postScene.clear();
+    this.target.dispose();
     this.renderer.dispose();
     this.el.remove();
+  }
+}
+
+/** メッシュ・スプライトのGPU資源を解放する（game.ts の disposeObject と同じ） */
+function disposeObject(obj: THREE.Object3D): void {
+  if (obj instanceof THREE.Mesh) {
+    if (obj instanceof THREE.InstancedMesh) obj.dispose();
+    obj.geometry.dispose();
+    const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+    for (const m of mats) {
+      (m as THREE.MeshStandardMaterial).map?.dispose();
+      m.dispose();
+    }
+  } else if (obj instanceof THREE.Sprite) {
+    obj.material.map?.dispose();
+    obj.material.dispose();
   }
 }

@@ -175,7 +175,6 @@ export class Lobby {
     this.root.innerHTML = `
       <div class="scr scr-title">
         <div class="title-center">
-          <p class="title-kicker">万引きVS監視。史上最小!?の戦い勃発！</p>
           <h1 class="title-logo"><img src="${logoUrl}" alt="まんびきチュー SUPER TINY WAR"></h1>
           <button class="btn big" id="btn-title-start">PRESS TO START</button>
           <div class="title-tools">

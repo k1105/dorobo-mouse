@@ -195,7 +195,7 @@ body,
   color: #b6bdc9;
 }
 
-/* ---- タイトル（全画面ヒーロー。背景は3Dの売り場をうろつくカプセルたち） ---- */
+/* ---- タイトル（全画面ヒーロー。背景は3Dの売り場を俯瞰でゆっくり見せる） ---- */
 .scr-title {
   position: relative;
   height: 100%;
@@ -214,14 +214,6 @@ body,
   display: block;
   width: 100%;
   height: 100%;
-}
-.title-bg::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  background:
-    radial-gradient(ellipse at 50% 55%, rgba(16, 19, 26, 0.2), rgba(16, 19, 26, 0.7) 78%),
-    linear-gradient(rgba(16, 19, 26, 0.55), transparent 32%, transparent 68%, rgba(16, 19, 26, 0.85));
 }
 .title-center {
   position: relative;
