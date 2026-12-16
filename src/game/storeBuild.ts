@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { envColor } from './modulePalette';
 import { mulberry32 } from './rng';
 import type { Rect, Side } from './stages';
 import type { StoreCat } from './storeCats';
@@ -39,8 +40,6 @@ export interface DressShelf {
   floor: Rect;
 }
 
-const BLUE = 0x254fc4;
-const BLUE_WALL = 0x1f47b5;
 const TEXT_RED = '#e53a2e';
 const TEXT_BLUE = '#254fc4';
 const FONT = '"Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans JP", "Yu Gothic", sans-serif';
@@ -177,7 +176,7 @@ export class StoreBuilder {
     // 芯（棚スパンの背中どうしの間。盗めない面はここが背板になる）
     const z0 = -D / 2 + (open(zMinus) ? faceDepth : 0);
     const z1 = D / 2 - (open(zPlus) ? faceDepth : 0);
-    if (z1 - z0 > 0.005) this.box(f, runX, 0, (z0 + z1) / 2, runLen, H, z1 - z0, BLUE);
+    if (z1 - z0 > 0.005) this.box(f, runX, 0, (z0 + z1) / 2, runLen, H, z1 - z0, envColor('core'));
     // 天板（料金帯の色）
     this.cap(f, 0, H, 0, L, D, s.tier);
 
@@ -214,7 +213,7 @@ export class StoreBuilder {
       }
     }
     // 背板と天板
-    if (D - fd > 0.005) this.box(f, 0, 0, -(D + fd) / 2, L, backH, D - fd, BLUE_WALL);
+    if (D - fd > 0.005) this.box(f, 0, 0, -(D + fd) / 2, L, backH, D - fd, envColor('back'));
     if (header) this.cap(f, 0, H, -fd / 2, L, fd, s.tier);
     else this.cap(f, 0, H, -D / 2, L, D, s.tier);
     if (!header) return;
@@ -236,7 +235,7 @@ export class StoreBuilder {
       const backT = Math.min(0.14, D - fd);
       for (let i = 0; i < n; i++) {
         const bx = -L / 2 + ((i + 0.5) * L) / n;
-        this.box(f, bx, backH, -fd - backT / 2, board.size.x * k + 0.16, board.size.y * k + 0.2, backT, BLUE_WALL);
+        this.box(f, bx, backH, -fd - backT / 2, board.size.x * k + 0.16, board.size.y * k + 0.2, backT, envColor('back'));
         this.batch.add('wall_board', f.mat(bx, cy, -fd, k, k, k));
         this.anchorLabel(f.sub(bx, cy, -fd), board.anchors.label, k, 0, s);
       }

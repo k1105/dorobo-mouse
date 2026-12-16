@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { AVATAR_PALETTE, COLORS, CONFIG, ITEMS, PRICE_TIERS, priceTierColor, priceTierIndex, type Item } from '../config';
+import { envColor } from './modulePalette';
 import { mulberry32, shuffled } from './rng';
 import { NavGrid, type NavLayer, type NavLink } from './nav';
 import { mouseModel } from './mouseModel';
@@ -132,7 +133,7 @@ const HAND_X = 0.22;
 const HAND_Y = 0.3;
 const HAND_Z = 0.85;
 
-const CAM_Y = 3.6; // 床面からのカメラの高さ
+export const CAM_Y = 3.6; // 床面からのカメラの高さ
 export const CAM_RANGE = 15;
 const WALL_H = 1.4; // 1Fの外周の壁
 export const WALL_T = 0.6;
@@ -232,20 +233,19 @@ function rampTopPoint(r: RampDef, dist: number): { x: number; z: number } {
   return { x: rect.minX + dist, z: cz };
 }
 
-/** 売り場の床（赤白の市松。1 マス = 1 枚） */
-const FLOOR_RED = '#e8482e';
-const FLOOR_WHITE = '#f5f1e8';
-/** 売り場の壁の色（モジュールの見た目に合わせた青） */
-const STORE_WALL = 0x1f47b5;
+const cssHex = (c: number) => `#${c.toString(16).padStart(6, '0')}`;
 
-/** 市松模様の床のマテリアル。(minX, maxZ) は床板の角のワールド座標で、タイルの境目をマス目（整数座標）に合わせる */
+/**
+ * 市松模様の床のマテリアル（赤白。1 マス = 1 枚。色は modulePalette.ts の floorA / floorB）。
+ * (minX, maxZ) は床板の角のワールド座標で、タイルの境目をマス目（整数座標）に合わせる
+ */
 function checkerFloorMaterial(w: number, d: number, minX: number, maxZ: number): THREE.MeshStandardMaterial {
   const canvas = document.createElement('canvas');
   canvas.width = canvas.height = 64;
   const ctx = canvas.getContext('2d')!;
-  ctx.fillStyle = FLOOR_WHITE;
+  ctx.fillStyle = cssHex(envColor('floorB'));
   ctx.fillRect(0, 0, 64, 64);
-  ctx.fillStyle = FLOOR_RED;
+  ctx.fillStyle = cssHex(envColor('floorA'));
   ctx.fillRect(0, 0, 32, 32);
   ctx.fillRect(32, 32, 32, 32);
   const tex = new THREE.CanvasTexture(canvas);
@@ -314,7 +314,7 @@ export function buildWorld(
   const camFovMeshes: THREE.Mesh[] = [];
   const camBallGeo = new THREE.SphereGeometry(0.35, 16, 12);
   const poleMat = new THREE.MeshStandardMaterial({ color: 0x555555 });
-  const wallMat = new THREE.MeshStandardMaterial({ color: dressed ? STORE_WALL : COLORS.wall });
+  const wallMat = new THREE.MeshStandardMaterial({ color: dressed ? envColor('wall') : COLORS.wall });
   const floorMat = new THREE.MeshStandardMaterial({ color: COLORS.floor });
 
   // スロープの手すりはどのフロアでも障害物（横から坂に入れない・坂の脇に立ち入れない）
@@ -769,8 +769,8 @@ function buildRamp(
   scene.add(group);
 }
 
-/** 点がいずれかのカメラの視野内（画角・距離・遮蔽を考慮）にあるか */
-function isSeenByCams(x: number, z: number, cams: CamInfo[], occluders: Rect[]): boolean {
+/** 点がいずれかのカメラの視野内（画角・距離・遮蔽を考慮）にあるか。ステージエディタの「カメラに映る面」の判定でも使う */
+export function isSeenByCams(x: number, z: number, cams: CamInfo[], occluders: Rect[]): boolean {
   for (const cam of cams) {
     const dx = x - cam.x;
     const dz = z - cam.z;

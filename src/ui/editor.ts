@@ -7,7 +7,6 @@ import {
   newStageId,
   normalizeStageData,
   npcNodes,
-  occluderCells,
   saveStages,
   SIDES,
   spotCells,
@@ -21,7 +20,9 @@ import {
 import type { Side } from '../game/stages';
 import { STORE_CATS } from '../game/storeCats';
 import { TestPlay, type TestRole } from '../game/testplay';
-import { CAM_HFOV_DEG, CAM_RANGE, castRay, WALL_T } from '../game/world';
+import { WALL_T } from '../game/world';
+import { EditorView, shelfHeight, type ViewMode } from './editorView';
+import { PaletteEditor } from './paletteEditor';
 
 type Tool = 'select' | 'shelf' | 'cam' | 'erase';
 
@@ -31,7 +32,12 @@ type Sel = { kind: 'shelf' | 'cam'; i: number } | { kind: 'exit' };
 interface Pt {
   x: number;
   y: number;
+  /** ポインタの下に見えている棚（data.shelves のインデックス。無ければ -1）。斜めの視点では床の点だけでは棚を選べないため */
+  shelf?: number;
 }
+
+/** layout=棚・カメラの配置 / palette=店内モジュールの色 */
+type Mode = 'layout' | 'palette';
 
 interface CellRect {
   x: number;
@@ -66,8 +72,9 @@ type Drag = (
 /** マス目の外側の余白（マス単位）。上は出口の表示がある分だけ広い */
 const PAD = 1.2;
 const PAD_TOP = 1.9;
-const FOV_RAYS = 72;
 const UNDO_MAX = 100;
+/** ドラッグ中に店内の 3D 表示を作り直す間隔の下限（ms）。枠やハンドルはその間も毎回描く */
+const STORE_REBUILD_MS = 120;
 
 /**
  * 棚の種類（右パネルのボタン）。データ上は CustomShelf の kind と low の組み合わせ:
@@ -106,7 +113,7 @@ const PROP_NAMES: Record<string, string> = { register: 'レジ', basket: 'カゴ
 
 const TOOL_HINTS: Record<Tool, string> = {
   select:
-    'クリックで選択、ドラッグで移動。棚は四隅の□で大きさ、カメラは注視点の○で向きを変える。出口（緑）もドラッグで動く。Delete で削除',
+    'クリックで選択、ドラッグで移動。棚は四隅の□で大きさ、カメラは注視点の○で向きを変える。出口（緑）もドラッグで動く。Delete で削除。カメラに映る盗める面は赤くなる',
   shelf: '空いているマスをドラッグして棚を描く（料金帯・種類・売り場は右のパネルで選ぶ。レジ台などの小物も同じように描く）。描いた棚はクリックで選択でき、ドラッグで移動、四隅の□で大きさを変えられる',
   cam: '置きたい場所から、映したい場所（注視点）までドラッグ。置いたカメラはドラッグで移動、注視点の○で向きを変えられる',
   erase: '棚・カメラをクリック（またはなぞる）と消える',
@@ -132,11 +139,21 @@ function tierRange(i: number): string {
  * ステージエディタ。マス目の上をドラッグ・クリックして、棚（料金帯・高さ）・カメラ（位置と向き）・
  * 出口を配置し、広さとNPC人数を決める。編集内容はブラウザに自動保存され、
  * その場で1人テストプレイできる。保存したステージはルーム作成のステージ選択に出る。
+ *
+ * 配置ビューは、ゲームと同じ 3D の店内（editorView.ts）の上に、操作用の表示（選択枠・ハンドル・カメラの印など）を
+ * 2D キャンバスで重ねたもの。真上と斜め（ゲームの観戦と同じ角度）を切り替えられる。
+ * 「色」に切り替えると、店内モジュールの色の調整（paletteEditor.ts）になる。
  */
 export class StageEditor {
   private root: HTMLDivElement;
+  /** 操作用の表示を描く 2D キャンバス（3D の上に重ねる。ポインタ操作もここで受ける） */
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
+  private view: EditorView;
+  private mode: Mode = 'layout';
+  /** 色の調整ビュー（初めて開いたときに作る） */
+  private palette: PaletteEditor | null = null;
+  private redrawTimer = 0;
   private stages: CustomStageData[];
   private cur: CustomStageData;
   private tool: Tool = 'shelf';
@@ -151,7 +168,7 @@ export class StageEditor {
   private redoStack: string[] = [];
   private showFov = true;
   private showNpc = false;
-  /** 1マスの表示サイズ（CSSピクセル） */
+  /** 1マスの表示サイズ（CSSピクセル。斜めの視点では店の中央あたりでの値） */
   private cell = 20;
   private dpr = 1;
   private hover: Pt | null = null;
@@ -173,21 +190,31 @@ export class StageEditor {
       <div class="ed-top">
         <button class="btn" id="ed-back">← タイトルへ</button>
         <h1>ステージエディタ</h1>
-        <div class="ed-tools" id="ed-tools">
-          <button class="ed-tool" data-tool="select">↖ 選択・移動</button>
-          <button class="ed-tool" data-tool="shelf">▦ 棚を描く</button>
-          <button class="ed-tool" data-tool="cam">📷 カメラを置く</button>
-          <button class="ed-tool" data-tool="erase">⌫ 消す</button>
-        </div>
         <div class="ed-tools">
-          <button class="ed-tool" id="ed-undo" title="元に戻す（Ctrl/⌘+Z）">↶</button>
-          <button class="ed-tool" id="ed-redo" title="やり直す（Ctrl/⌘+Shift+Z）">↷</button>
+          <button class="ed-tool" data-mode="layout">🧱 配置</button>
+          <button class="ed-tool" data-mode="palette">🎨 色</button>
         </div>
-        <label class="ed-check"><input type="checkbox" id="ed-fov" checked /> カメラの視野</label>
-        <label class="ed-check"><input type="checkbox" id="ed-npc" /> NPCが歩ける場所</label>
+        <div class="ed-layout-tools" id="ed-layout-tools">
+          <div class="ed-tools" id="ed-tools">
+            <button class="ed-tool" data-tool="select">↖ 選択・移動</button>
+            <button class="ed-tool" data-tool="shelf">▦ 棚を描く</button>
+            <button class="ed-tool" data-tool="cam">📷 カメラを置く</button>
+            <button class="ed-tool" data-tool="erase">⌫ 消す</button>
+          </div>
+          <div class="ed-tools">
+            <button class="ed-tool" id="ed-undo" title="元に戻す（Ctrl/⌘+Z）">↶</button>
+            <button class="ed-tool" id="ed-redo" title="やり直す（Ctrl/⌘+Shift+Z）">↷</button>
+          </div>
+          <div class="ed-tools">
+            <button class="ed-tool" data-view="top" title="真上から（マス目に正確に置ける）">⬇ 真上</button>
+            <button class="ed-tool" data-view="tilt" title="ゲームの観戦と同じ角度の見下ろし">◣ 斜め</button>
+          </div>
+          <label class="ed-check"><input type="checkbox" id="ed-fov" checked /> カメラの視野と映る面</label>
+          <label class="ed-check"><input type="checkbox" id="ed-npc" /> NPCが歩ける場所</label>
+        </div>
         <span class="ed-saved" id="ed-saved"></span>
       </div>
-      <div class="ed-body">
+      <div class="ed-body" id="ed-layout">
         <aside class="ed-side ed-left">
           <h3 class="section-title">自作ステージ</h3>
           <div class="ed-list" id="ed-list"></div>
@@ -202,7 +229,7 @@ export class StageEditor {
           <p class="lobby-note dim" id="ed-msg">ステージはこのブラウザに自動保存されます。別のPCに渡すときはJSONで書き出してください</p>
         </aside>
         <main class="ed-stage" id="ed-stage">
-          <canvas id="ed-canvas"></canvas>
+          <div class="ed-view" id="ed-view"><canvas id="ed-canvas"></canvas></div>
           <p class="ed-hint" id="ed-hint"></p>
         </main>
         <aside class="ed-side ed-right">
@@ -215,8 +242,15 @@ export class StageEditor {
     parent.appendChild(this.root);
     this.canvas = this.q<HTMLCanvasElement>('#ed-canvas');
     this.ctx = this.canvas.getContext('2d')!;
+    this.view = new EditorView(this.q<HTMLDivElement>('#ed-view'), PAD, PAD_TOP);
 
     this.q<HTMLButtonElement>('#ed-back').onclick = () => this.onExit();
+    this.root.querySelectorAll<HTMLButtonElement>('[data-mode]').forEach((b) => {
+      b.onclick = () => this.setMode(b.dataset.mode as Mode);
+    });
+    this.root.querySelectorAll<HTMLButtonElement>('[data-view]').forEach((b) => {
+      b.onclick = () => this.setViewMode(b.dataset.view as ViewMode);
+    });
     this.root.querySelectorAll<HTMLButtonElement>('[data-tool]').forEach((b) => {
       b.onclick = () => this.setTool(b.dataset.tool as Tool);
     });
@@ -249,6 +283,8 @@ export class StageEditor {
     window.addEventListener('resize', this.onResize);
 
     this.setTool(this.tool);
+    this.setViewMode(this.view.viewMode);
+    this.setMode(this.mode);
     this.openStage(this.cur);
   }
 
@@ -648,6 +684,38 @@ export class StageEditor {
 
   // ---- ツール・選択 ----
 
+  /** 配置（棚・カメラ）と色（店内モジュールの配色）を切り替える */
+  private setMode(mode: Mode): void {
+    this.mode = mode;
+    this.root.querySelectorAll<HTMLButtonElement>('[data-mode]').forEach((b) => {
+      b.classList.toggle('selected', b.dataset.mode === mode);
+    });
+    this.q<HTMLDivElement>('#ed-layout').classList.toggle('hidden', mode !== 'layout');
+    this.q<HTMLDivElement>('#ed-layout-tools').classList.toggle('hidden', mode !== 'layout');
+    if (mode === 'palette') {
+      if (this.drag) this.onCancel();
+      this.palette ??= new PaletteEditor(this.root);
+      this.palette.show();
+      return;
+    }
+    if (!this.palette) return; // 初期化時（まだ何も描いていない）
+    this.palette.hide();
+    // 料金帯の色が変わっているかもしれないので、色見本の出るパネルも作り直す
+    this.renderSelPanel();
+    this.renderInfoPanel();
+    this.layout();
+    this.draw();
+  }
+
+  /** 配置ビューの視点（真上 / 斜め）を切り替える */
+  private setViewMode(mode: ViewMode): void {
+    this.view.setViewMode(mode);
+    this.root.querySelectorAll<HTMLButtonElement>('[data-view]').forEach((b) => {
+      b.classList.toggle('selected', b.dataset.view === mode);
+    });
+    this.draw();
+  }
+
   private setTool(tool: Tool): void {
     this.tool = tool;
     this.root.querySelectorAll<HTMLButtonElement>('[data-tool]').forEach((b) => {
@@ -683,9 +751,14 @@ export class StageEditor {
 
   // ---- 座標と当たり判定（マス単位） ----
 
+  /** ポインタの下の床の点（マス座標）と、その下に見えている棚 */
   private toCell(e: PointerEvent): Pt {
     const r = this.canvas.getBoundingClientRect();
-    return { x: (e.clientX - r.left) / this.cell - PAD, y: (e.clientY - r.top) / this.cell - PAD_TOP };
+    const px = e.clientX - r.left;
+    const py = e.clientY - r.top;
+    // 床に当たらない（地平線より上）ときは、どこにも当たらない遠くの点にする
+    const p = this.view.floorPoint(px, py) ?? { x: -1e6, y: -1e6 };
+    return { x: p.x, y: p.y, shelf: this.view.pickShelf(px, py, this.cur) };
   }
 
   /** 点が乗っているマス（範囲内に丸める） */
@@ -713,6 +786,7 @@ export class StageEditor {
   }
 
   private shelfAt(g: Pt): number {
+    if (g.shelf !== undefined) return g.shelf;
     return this.cur.shelves.findIndex((s) => g.x >= s.x && g.x < s.x + s.w && g.y >= s.y && g.y < s.y + s.h);
   }
 
@@ -1013,7 +1087,7 @@ export class StageEditor {
   }
 
   private onKeyDown = (e: KeyboardEvent): void => {
-    if (this.testPlay) return;
+    if (this.testPlay || this.mode !== 'layout') return;
     const t = e.target;
     if (t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement) return;
     if ((e.metaKey || e.ctrlKey) && e.code === 'KeyZ') {
@@ -1035,224 +1109,208 @@ export class StageEditor {
   };
 
   private onResize = (): void => {
-    if (this.testPlay) return;
+    if (this.testPlay || this.mode !== 'layout') return;
     this.layout();
     this.draw();
   };
 
   // ---- 描画 ----
 
-  /** 表示領域に収まるよう1マスの大きさを決め、キャンバスのサイズを合わせる */
+  /** 表示領域いっぱいに 3D ビューと操作用のキャンバスを広げる */
   private layout(): void {
-    const d = this.cur;
     const host = this.q<HTMLElement>('#ed-stage');
-    const cols = d.w + PAD * 2;
-    const rows = d.h + PAD_TOP + PAD;
-    const availW = host.clientWidth - 16;
-    const availH = host.clientHeight - 56; // ヒント行の分
-    this.cell = clamp(Math.floor(Math.min(availW / cols, availH / rows)), 8, 40);
+    const w = host.clientWidth - 16;
+    const h = host.clientHeight - 64; // ヒント行の分
+    if (w < 40 || h < 40) return; // 非表示のとき
     this.dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const w = Math.round(cols * this.cell);
-    const h = Math.round(rows * this.cell);
-    this.canvas.width = w * this.dpr;
-    this.canvas.height = h * this.dpr;
+    const box = this.q<HTMLDivElement>('#ed-view');
+    box.style.width = `${w}px`;
+    box.style.height = `${h}px`;
+    this.view.setSize(w, h);
+    this.canvas.width = Math.round(w * this.dpr);
+    this.canvas.height = Math.round(h * this.dpr);
     this.canvas.style.width = `${w}px`;
     this.canvas.style.height = `${h}px`;
   }
 
   private draw(): void {
+    if (this.disposed) return;
     const d = this.cur;
-    const c = this.cell;
     const ctx = this.ctx;
     const drag = this.drag;
     const sel = this.sel;
-    const X = (x: number) => (x + PAD) * c;
-    const Y = (y: number) => (y + PAD_TOP) * c;
+
+    // ---- 3D（店内・カメラの視野・カメラに映る盗める面）。置いている途中のカメラも含める ----
+    const cams = drag?.kind === 'new-cam' ? [...d.cams, drag.cam] : d.cams;
+    // 店内の作り直しは重いので、ドラッグ中は間引く（見送った分は少し後で描き直す）
+    const allowStore = !drag || performance.now() - this.view.storeBuiltAt > STORE_REBUILD_MS;
+    const pending = this.view.sync(d, cams, this.showFov, allowStore);
+    window.clearTimeout(this.redrawTimer);
+    if (pending) this.redrawTimer = window.setTimeout(() => this.draw(), STORE_REBUILD_MS);
+    this.view.render();
+    this.cell = this.view.pxPerCell(d);
+
+    // ---- 操作用の表示（2D）。マス座標 (x, y)・高さ h の点を、3D と同じカメラで画面に写して描く ----
+    const c = this.cell;
+    const P = (x: number, y: number, h = 0) => this.view.project(x, y, h);
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     ctx.setLineDash([]);
     ctx.globalAlpha = 1;
-    ctx.fillStyle = '#2b2e34';
-    ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
-    const label = (text: string, x: number, y: number, px: number, color: string, maxW?: number) => {
-      ctx.fillStyle = color;
+    ctx.lineJoin = 'round';
+    ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+    const path = (pts: { x: number; y: number }[], close = true) => {
+      ctx.beginPath();
+      pts.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+      if (close) ctx.closePath();
+    };
+    /** マス座標の矩形（高さ h）の四隅 */
+    const quad = (x0: number, y0: number, x1: number, y1: number, h = 0) => [P(x0, y0, h), P(x1, y0, h), P(x1, y1, h), P(x0, y1, h)];
+    /** 文字。3D の上でも読めるよう、halo を渡すと縁取りを付ける */
+    const label = (text: string, x: number, y: number, px: number, color: string, halo?: string, maxW?: number) => {
       ctx.font = `bold ${px}px sans-serif`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
+      if (halo) {
+        ctx.strokeStyle = halo;
+        ctx.lineWidth = 3;
+        ctx.strokeText(text, x, y, maxW);
+      }
+      ctx.fillStyle = color;
       ctx.fillText(text, x, y, maxW);
     };
-
-    // 床
-    ctx.fillStyle = '#454a52';
-    ctx.fillRect(X(0), Y(0), d.w * c, d.h * c);
-
-    // カメラの視野（棚・壁で遮られた実効範囲。塗られていない床が死角）。置いている途中のカメラも含める
-    const cams = drag?.kind === 'new-cam' ? [...d.cams, drag.cam] : d.cams;
-    if (this.showFov) {
-      const occluders = occluderCells(d);
-      const half = ((CAM_HFOV_DEG / 2) * Math.PI) / 180;
-      for (const cam of cams) {
-        if (cam.ax === cam.x && cam.ay === cam.y) continue;
-        const angle = Math.atan2(cam.ay - cam.y, cam.ax - cam.x);
-        ctx.beginPath();
-        ctx.moveTo(X(cam.x), Y(cam.y));
-        for (let r = 0; r <= FOV_RAYS; r++) {
-          const a = angle - half + (2 * half * r) / FOV_RAYS;
-          const dist = castRay(cam.x, cam.y, Math.cos(a), Math.sin(a), CAM_RANGE, occluders);
-          ctx.lineTo(X(cam.x + Math.cos(a) * dist), Y(cam.y + Math.sin(a) * dist));
-        }
-        ctx.closePath();
-        ctx.fillStyle = 'rgba(255, 82, 82, 0.14)';
-        ctx.fill();
-        ctx.strokeStyle = 'rgba(255, 82, 82, 0.4)';
-        ctx.lineWidth = 1;
-        ctx.stroke();
-      }
-    }
-
-    // マス目（5マスごとに濃くして数えやすくする）
-    ctx.lineWidth = 1;
-    for (let x = 0; x <= d.w; x++) {
-      ctx.strokeStyle = x % 5 === 0 ? 'rgba(255,255,255,0.2)' : 'rgba(255,255,255,0.07)';
+    const dot = (p: { x: number; y: number }, r: number) => {
       ctx.beginPath();
-      ctx.moveTo(X(x) + 0.5, Y(0));
-      ctx.lineTo(X(x) + 0.5, Y(d.h));
-      ctx.stroke();
-    }
-    for (let y = 0; y <= d.h; y++) {
-      ctx.strokeStyle = y % 5 === 0 ? 'rgba(255,255,255,0.2)' : 'rgba(255,255,255,0.07)';
-      ctx.beginPath();
-      ctx.moveTo(X(0), Y(y) + 0.5);
-      ctx.lineTo(X(d.w), Y(y) + 0.5);
-      ctx.stroke();
-    }
+      ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+    };
+    const DARK = '#1c1c22';
+    const HALO = 'rgba(16, 19, 26, 0.85)';
 
     // NPCが歩ける格子点
     if (this.showNpc) {
       const nodes = npcNodes(d);
       const stride = d.w + 1;
-      ctx.fillStyle = 'rgba(120, 220, 255, 0.7)';
+      ctx.fillStyle = 'rgba(20, 150, 255, 0.85)';
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.8)';
+      ctx.lineWidth = 1;
       for (let j = 1; j < d.h; j++) {
         for (let i = 1; i < d.w; i++) {
           if (!nodes.walk[j * stride + i]) continue;
-          ctx.beginPath();
-          ctx.arc(X(i), Y(j), Math.max(1.5, c * 0.1), 0, Math.PI * 2);
+          dot(P(i, j), Math.max(1.5, c * 0.1));
           ctx.fill();
+          ctx.stroke();
         }
       }
     }
 
-    // 棚（料金帯の色。平台は薄く＋破線、おまかせは灰色に「?」）
+    // 棚の天面に重ねる表示（盗めない面の帯・ラベル・おまかせの「?」・小物の名前）
     const fontPx = clamp(Math.round(c * 0.55), 8, 13);
+    const topView = this.view.viewMode === 'top';
     d.shelves.forEach((s) => {
-      const x = X(s.x) + 1;
-      const y = Y(s.y) + 1;
-      const w = s.w * c - 2;
-      const h = s.h * c - 2;
+      const top = shelfHeight(s);
       const prop = isProp(s);
-      ctx.globalAlpha = s.low ? 0.6 : 1;
-      ctx.fillStyle = prop ? '#4d5564' : s.tier >= 0 ? hex(PRICE_TIERS[s.tier].color) : '#8f96a3';
-      ctx.fillRect(x, y, w, h);
-      ctx.globalAlpha = 1;
-      if (s.low && !prop) {
-        ctx.setLineDash([4, 3]);
-        ctx.strokeStyle = 'rgba(28, 28, 34, 0.8)';
-        ctx.lineWidth = 1.5;
-        ctx.strokeRect(x + 2.5, y + 2.5, w - 5, h - 5);
-        ctx.setLineDash([]);
-      }
       // 盗めない面は、その辺に沿って暗い帯を引く
-      const band = Math.max(3, c * 0.2);
+      const band = 0.2;
       ctx.fillStyle = 'rgba(16, 19, 26, 0.82)';
       for (const side of s.off ?? []) {
-        if (side === 'n') ctx.fillRect(x, y, w, band);
-        else if (side === 's') ctx.fillRect(x, y + h - band, w, band);
-        else if (side === 'w') ctx.fillRect(x, y, band, h);
-        else ctx.fillRect(x + w - band, y, band, h);
+        if (side === 'n') path(quad(s.x, s.y, s.x + s.w, s.y + band, top));
+        else if (side === 's') path(quad(s.x, s.y + s.h - band, s.x + s.w, s.y + s.h, top));
+        else if (side === 'w') path(quad(s.x, s.y, s.x + band, s.y + s.h, top));
+        else path(quad(s.x + s.w - band, s.y, s.x + s.w, s.y + s.h, top));
+        ctx.fill();
       }
       const text = prop ? PROP_NAMES[s.kind ?? ''] : s.label || (s.tier < 0 ? '?' : '');
-      const textColor = prop ? '#e8ebf0' : '#1c1c22';
-      if (text) {
-        if (w >= h) {
-          label(text, x + w / 2, y + h / 2, fontPx, textColor, w - 2);
-        } else {
-          ctx.save();
-          ctx.translate(x + w / 2, y + h / 2);
-          ctx.rotate(-Math.PI / 2);
-          label(text, 0, 0, fontPx, textColor, h - 2);
-          ctx.restore();
-        }
+      if (!text) return;
+      const p = P(s.x + s.w / 2, s.y + s.h / 2, top);
+      if (s.w >= s.h || !topView) {
+        label(text, p.x, p.y, fontPx, '#fff', HALO, topView ? s.w * c - 2 : undefined);
+      } else {
+        ctx.save();
+        ctx.translate(p.x, p.y);
+        ctx.rotate(-Math.PI / 2);
+        label(text, 0, 0, fontPx, '#fff', HALO, s.h * c - 2);
+        ctx.restore();
       }
     });
 
     // 盗みスポット（棚の前の、ネズミが盗める位置）
     for (const p of spotCells(d)) {
-      ctx.beginPath();
-      ctx.arc(X(p.x), Y(p.y), Math.max(2, c * 0.13), 0, Math.PI * 2);
+      dot(P(p.x, p.y), Math.max(2, c * 0.13));
       ctx.fillStyle = '#ffb300';
       ctx.fill();
-      ctx.strokeStyle = '#1c1c22';
+      ctx.strokeStyle = DARK;
       ctx.lineWidth = 1;
       ctx.stroke();
     }
 
-    // 外周の壁と出口
-    const wallPx = WALL_T * c;
-    ctx.strokeStyle = '#9a968f';
-    ctx.lineWidth = wallPx;
-    ctx.strokeRect(X(0) - wallPx / 2, Y(0) - wallPx / 2, d.w * c + wallPx, d.h * c + wallPx);
-    ctx.strokeStyle = sel?.kind === 'exit' ? '#7be07f' : '#43a047';
-    ctx.lineWidth = wallPx + 2;
-    ctx.beginPath();
-    ctx.moveTo(X(d.exit.x), Y(0) - wallPx / 2);
-    ctx.lineTo(X(d.exit.x + d.exit.w), Y(0) - wallPx / 2);
+    // 出口（奥の壁の隙間）
+    const exitColor = sel?.kind === 'exit' ? '#7be07f' : '#43a047';
+    ctx.strokeStyle = exitColor;
+    ctx.lineWidth = sel?.kind === 'exit' ? 6 : 4;
+    path([P(d.exit.x, -WALL_T / 2), P(d.exit.x + d.exit.w, -WALL_T / 2)], false);
     ctx.stroke();
-    label('出口', X(d.exit.x + d.exit.w / 2), Y(0) - wallPx - 9, 12, sel?.kind === 'exit' ? '#7be07f' : '#43a047');
+    const exitLabel = P(d.exit.x + d.exit.w / 2, -WALL_T - 0.55);
+    label('出口', exitLabel.x, exitLabel.y, 12, exitColor, HALO);
 
     // 5マスごとの目盛り
-    for (let x = 5; x < d.w; x += 5) label(String(x), X(x), Y(d.h) + wallPx + 8, 9, '#8a93a3');
-    for (let y = 5; y < d.h; y += 5) label(String(y), X(0) - wallPx - 9, Y(y), 9, '#8a93a3');
+    for (let x = 5; x < d.w; x += 5) {
+      const p = P(x, d.h + WALL_T + 0.3);
+      label(String(x), p.x, p.y, 10, '#fff', HALO);
+    }
+    for (let y = 5; y < d.h; y += 5) {
+      const p = P(-WALL_T - 0.3, y);
+      label(String(y), p.x, p.y, 10, '#fff', HALO);
+    }
 
-    // 選択中の棚の枠と、大きさを変えるハンドル
+    // 選択中の棚の枠（足元と天面）と、大きさを変えるハンドル
     if (sel?.kind === 'shelf' && d.shelves[sel.i]) {
       const s = d.shelves[sel.i];
-      ctx.strokeStyle = '#ffb300';
-      ctx.lineWidth = 2;
-      ctx.strokeRect(X(s.x), Y(s.y), s.w * c, s.h * c);
-      for (const [hx, hy] of [
+      const top = shelfHeight(s);
+      const corners: [number, number][] = [
         [s.x, s.y],
         [s.x + s.w, s.y],
         [s.x, s.y + s.h],
         [s.x + s.w, s.y + s.h],
-      ]) {
+      ];
+      ctx.strokeStyle = '#ffb300';
+      ctx.lineWidth = 2;
+      path(quad(s.x, s.y, s.x + s.w, s.y + s.h, top));
+      ctx.stroke();
+      path(quad(s.x, s.y, s.x + s.w, s.y + s.h));
+      ctx.stroke();
+      for (const [hx, hy] of corners) {
+        path([P(hx, hy), P(hx, hy, top)], false);
+        ctx.stroke();
+      }
+      for (const [hx, hy] of corners) {
+        const p = P(hx, hy);
         ctx.fillStyle = '#fff';
-        ctx.fillRect(X(hx) - 4, Y(hy) - 4, 8, 8);
-        ctx.strokeStyle = '#1c1c22';
+        ctx.fillRect(p.x - 4, p.y - 4, 8, 8);
+        ctx.strokeStyle = DARK;
         ctx.lineWidth = 1;
-        ctx.strokeRect(X(hx) - 4, Y(hy) - 4, 8, 8);
+        ctx.strokeRect(p.x - 4, p.y - 4, 8, 8);
       }
       // 四方の「盗める面」切り替えボタン（○ = 盗める / × = 盗めない）
       for (const side of isProp(s) ? [] : SIDES) {
-        const p = this.sideButton(s, side);
+        const b = this.sideButton(s, side);
         const on = !s.off?.includes(side);
-        const r = p.r * c;
-        ctx.beginPath();
-        ctx.arc(X(p.x), Y(p.y), r, 0, Math.PI * 2);
-        ctx.fillStyle = on ? '#ffb300' : '#1c1c22';
+        const p = P(b.x, b.y);
+        const r = b.r * c;
+        dot(p, r);
+        ctx.fillStyle = on ? '#ffb300' : DARK;
         ctx.fill();
-        ctx.strokeStyle = on ? '#1c1c22' : '#9aa3b2';
+        ctx.strokeStyle = on ? DARK : '#9aa3b2';
         ctx.lineWidth = 1.5;
         ctx.stroke();
-        ctx.strokeStyle = on ? '#1c1c22' : '#9aa3b2';
         ctx.lineWidth = 2;
         ctx.beginPath();
         if (on) {
-          ctx.arc(X(p.x), Y(p.y), r * 0.45, 0, Math.PI * 2);
+          ctx.arc(p.x, p.y, r * 0.45, 0, Math.PI * 2);
         } else {
           const k = r * 0.4;
-          ctx.moveTo(X(p.x) - k, Y(p.y) - k);
-          ctx.lineTo(X(p.x) + k, Y(p.y) + k);
-          ctx.moveTo(X(p.x) + k, Y(p.y) - k);
-          ctx.lineTo(X(p.x) - k, Y(p.y) + k);
+          ctx.moveTo(p.x - k, p.y - k);
+          ctx.lineTo(p.x + k, p.y + k);
+          ctx.moveTo(p.x + k, p.y - k);
+          ctx.lineTo(p.x - k, p.y + k);
         }
         ctx.stroke();
       }
@@ -1262,57 +1320,54 @@ export class StageEditor {
     if (drag?.kind === 'new-shelf') {
       const r = this.dragRect(drag);
       const bad = this.overlaps(r, -1);
-      ctx.globalAlpha = 0.55;
       const brushProp = this.brushKind === 'register' || this.brushKind === 'basket';
+      path(quad(r.x, r.y, r.x + r.w, r.y + r.h));
+      ctx.globalAlpha = 0.6;
       ctx.fillStyle = brushProp ? '#4d5564' : this.brushTier >= 0 ? hex(PRICE_TIERS[this.brushTier].color) : '#8f96a3';
-      ctx.fillRect(X(r.x), Y(r.y), r.w * c, r.h * c);
+      ctx.fill();
       ctx.globalAlpha = 1;
       ctx.strokeStyle = bad ? '#ff5252' : '#ffb300';
       ctx.lineWidth = 2;
-      ctx.strokeRect(X(r.x), Y(r.y), r.w * c, r.h * c);
-      label(bad ? '重なっています' : `${r.w}×${r.h}`, X(r.x + r.w / 2), Y(r.y) - 9, 11, bad ? '#ff5252' : '#ffb300');
+      ctx.stroke();
+      const p = P(r.x + r.w / 2, r.y + r.h / 2);
+      label(bad ? '重なっています' : `${r.w}×${r.h}`, p.x, p.y, 12, bad ? '#ff8d80' : '#fff', HALO);
     }
 
-    // カメラ本体・番号・向き。選択中（と置いている途中）は注視点までの線とハンドルを出す
-    const camR = Math.max(7, c * 0.42);
+    // カメラの印（足元の位置）・番号・向き。選択中（と置いている途中）は注視点までの線とハンドルを出す
+    const camR = clamp(c * 0.42, 7, 13);
     cams.forEach((cam, i) => {
       const on = (sel?.kind === 'cam' && sel.i === i) || i >= d.cams.length;
-      const x = X(cam.x);
-      const y = Y(cam.y);
+      const p = P(cam.x, cam.y);
       const len = Math.hypot(cam.ax - cam.x, cam.ay - cam.y);
       if (on && len > 0) {
+        const a = P(cam.ax, cam.ay);
         ctx.setLineDash([5, 4]);
         ctx.strokeStyle = '#ffb300';
         ctx.lineWidth = 1.5;
-        ctx.beginPath();
-        ctx.moveTo(x, y);
-        ctx.lineTo(X(cam.ax), Y(cam.ay));
+        path([p, a], false);
         ctx.stroke();
         ctx.setLineDash([]);
-        ctx.beginPath();
-        ctx.arc(X(cam.ax), Y(cam.ay), 6, 0, Math.PI * 2);
+        dot(a, 6);
         ctx.fillStyle = '#fff';
         ctx.fill();
         ctx.strokeStyle = '#ffb300';
         ctx.lineWidth = 2;
         ctx.stroke();
       } else if (len > 0) {
-        // 向きを示す短い線
+        // 向きを示す短い線（床の上で 1 マス強）
+        const k = (camR / c + 0.45) / len;
         ctx.strokeStyle = '#fff';
         ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.moveTo(x, y);
-        ctx.lineTo(x + ((cam.ax - cam.x) / len) * (camR + c * 0.45), y + ((cam.ay - cam.y) / len) * (camR + c * 0.45));
+        path([p, P(cam.x + (cam.ax - cam.x) * k, cam.y + (cam.ay - cam.y) * k)], false);
         ctx.stroke();
       }
-      ctx.beginPath();
-      ctx.arc(x, y, camR, 0, Math.PI * 2);
+      dot(p, camR);
       ctx.fillStyle = '#d32f2f';
       ctx.fill();
       ctx.strokeStyle = on ? '#ffb300' : '#fff';
       ctx.lineWidth = on ? 3 : 1.5;
       ctx.stroke();
-      label(String(i + 1), x, y, clamp(Math.round(camR * 1.1), 8, 13), '#fff');
+      label(String(i + 1), p.x, p.y, clamp(Math.round(camR * 1.1), 8, 13), '#fff');
     });
   }
 
@@ -1332,12 +1387,16 @@ export class StageEditor {
     this.draw();
   }
 
-  /** リソース解放（テストプレイ中のゲーム・イベントリスナ・タイマー・DOM） */
+  /** リソース解放（テストプレイ中のゲーム・3D ビュー・色の調整ビュー・イベントリスナ・タイマー・DOM） */
   dispose(): void {
     this.disposed = true;
     this.testPlay?.dispose();
     this.testPlay = null;
+    this.palette?.dispose();
+    this.palette = null;
+    this.view.dispose();
     window.clearTimeout(this.deleteArmTimer);
+    window.clearTimeout(this.redrawTimer);
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('resize', this.onResize);
     this.root.remove();

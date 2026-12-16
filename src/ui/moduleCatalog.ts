@@ -49,6 +49,24 @@ const INFO: Record<string, ModuleInfo> = {
   exit_lintel: { name: '出口の梁', use: '出口の柱の上に渡す（長さ 1 で作ってある）', stretch: '幅（出口の幅）' },
 };
 
+/** モジュールの表示名と分類（ステージエディタの「色」の一覧でも使う） */
+export function describeModule(id: string): { name: string; group: string } {
+  if (id.startsWith(PRODUCT_PREFIX)) {
+    const [cat, ...rest] = id.slice(PRODUCT_PREFIX.length).split('_');
+    const c = storeCat(cat);
+    return { name: rest.join('_') || id, group: c ? `商品: ${c.name}` : '商品: その他' };
+  }
+  const info = INFO[id];
+  if (!info) return { name: id, group: 'その他（コードから未使用）' };
+  const fixture = /_bay$|_end$|^shelf_cap$|^island_(base|riser)$/.test(id);
+  return { name: info.name, group: fixture ? '什器' : /sign|board|band/.test(id) ? '看板' : '小物' };
+}
+
+/** 分類の並び順（什器 → 看板 → 小物 → 商品（売り場の順）→ その他） */
+export function moduleGroupOrder(): string[] {
+  return ['什器', '看板', '小物', ...STORE_CATS.map((c) => `商品: ${c.name}`), '商品: その他', 'その他（コードから未使用）'];
+}
+
 interface Entry {
   id: string;
   name: string;

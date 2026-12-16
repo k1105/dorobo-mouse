@@ -7,10 +7,10 @@
  * マス座標は左上が原点（x: 右が正、y: 手前が正）。y=0 の辺が奥の壁（出口側）。
  * w×h マスは壁の内側の広さ（壁の内面がマス目の外周に一致する）。
  */
-import { PRICE_TIERS } from '../config';
+import { CONFIG, PRICE_TIERS } from '../config';
 import { GONDOLA_H, ISLAND_H, registerStage, type PropDef, type Rect, type ShelfDef, type Side, type StageDef } from './stages';
 import { isStoreCatId } from './storeCats';
-import { WALL_T } from './world';
+import { CAM_HFOV_DEG, CAM_RANGE, isSeenByCams, WALL_T, type CamInfo } from './world';
 
 export interface CustomShelf {
   x: number;
@@ -239,14 +239,48 @@ function openRuns(data: CustomStageData, occ: Uint8Array, s: CustomShelf, side: 
   return runs;
 }
 
+/** 棚の1面のうち、前が通路になっている連続区間と、そこに付く盗みスポット（マス座標） */
+interface FaceRun {
+  side: Side;
+  /** 面に沿った開始位置と長さ（マス。棚の左上の角から） */
+  start: number;
+  len: number;
+  /** 盗みスポット（y は奥行き方向。ワールド座標では z） */
+  spots: { x: number; y: number }[];
+}
+
+/**
+ * 棚の盗める面（盗めない面 off を除く）ごとの区間と盗みスポット。面の順は SIDES、区間は面に沿った順。
+ * (ox, oz) はスポットの座標に足す原点（ゲーム用のワールド座標にするとき。マス座標のままなら 0）
+ */
+function faceRuns(data: CustomStageData, occ: Uint8Array, s: CustomShelf, ox = 0, oz = 0): FaceRun[] {
+  const out: FaceRun[] = [];
+  for (const side of SIDES) {
+    if (s.off?.includes(side)) continue; // 盗めない面
+    for (const [start, len] of openRuns(data, occ, s, side)) {
+      const spots: { x: number; y: number }[] = [];
+      const count = Math.max(1, Math.round(len / SPOT_PITCH));
+      for (let k = 0; k < count; k++) {
+        const along = start + (len * (k + 0.5)) / count;
+        if (side === 'n') spots.push({ x: ox + s.x + along, y: oz + s.y - SPOT_OFF });
+        else if (side === 's') spots.push({ x: ox + s.x + along, y: oz + s.y + s.h + SPOT_OFF });
+        else if (side === 'w') spots.push({ x: ox + s.x - SPOT_OFF, y: oz + s.y + along });
+        else spots.push({ x: ox + s.x + s.w + SPOT_OFF, y: oz + s.y + along });
+      }
+      out.push({ side, start, len, spots });
+    }
+  }
+  return out;
+}
+
 /** マス座標の原点（左上）のワールド座標。歩行グリッド（整数座標）がマスの角に乗るよう整数にする */
-function origin(data: CustomStageData): { ox: number; oz: number } {
+export function stageOrigin(data: CustomStageData): { ox: number; oz: number } {
   return { ox: -Math.floor(data.w / 2), oz: -Math.floor(data.h / 2) };
 }
 
 /** ゲーム用のステージ定義に変換する */
 export function toStageDef(data: CustomStageData, id: string = data.id): StageDef {
-  const { ox, oz } = origin(data);
+  const { ox, oz } = stageOrigin(data);
   const occ = occupancy(data);
   const props: PropDef[] = data.shelves
     .filter(isProp)
@@ -254,20 +288,9 @@ export function toStageDef(data: CustomStageData, id: string = data.id): StageDe
   const shelves: ShelfDef[] = data.shelves.filter((s) => !isProp(s)).map((s) => {
     const sides: Side[] = [];
     const spots: { x: number; z: number }[] = [];
-    for (const side of SIDES) {
-      if (s.off?.includes(side)) continue; // 盗めない面
-      const runs = openRuns(data, occ, s, side);
-      if (runs.length > 0) sides.push(side);
-      for (const [start, len] of runs) {
-        const count = Math.max(1, Math.round(len / SPOT_PITCH));
-        for (let k = 0; k < count; k++) {
-          const along = start + (len * (k + 0.5)) / count;
-          if (side === 'n') spots.push({ x: ox + s.x + along, z: oz + s.y - SPOT_OFF });
-          else if (side === 's') spots.push({ x: ox + s.x + along, z: oz + s.y + s.h + SPOT_OFF });
-          else if (side === 'w') spots.push({ x: ox + s.x - SPOT_OFF, z: oz + s.y + along });
-          else spots.push({ x: ox + s.x + s.w + SPOT_OFF, z: oz + s.y + along });
-        }
-      }
+    for (const run of faceRuns(data, occ, s, ox, oz)) {
+      if (!sides.includes(run.side)) sides.push(run.side);
+      for (const p of run.spots) spots.push({ x: p.x, z: p.y });
     }
     const def: ShelfDef = {
       minX: ox + s.x,
@@ -311,7 +334,7 @@ export function toStageDef(data: CustomStageData, id: string = data.id): StageDe
 
 /** 盗みスポットの位置（マス座標）。エディタの表示用 */
 export function spotCells(data: CustomStageData): { x: number; y: number }[] {
-  const { ox, oz } = origin(data);
+  const { ox, oz } = stageOrigin(data);
   return toStageDef(data).floors[0].shelves.flatMap((s) =>
     (s.spots ?? []).map((p) => ({ x: p.x - ox, y: p.z - oz })),
   );
@@ -334,6 +357,73 @@ export function occluderCells(data: CustomStageData): Rect[] {
     { minX: w, maxX: w + WALL_T, minZ: -WALL_T, maxZ: h + WALL_T },
   );
   return rects;
+}
+
+/** 棚の盗める面のうち、防犯カメラに映る区間（マス座標の線分。(x0,y0)→(x1,y1) は面に沿う） */
+export interface WatchedFace {
+  /** data.shelves のインデックス */
+  shelf: number;
+  side: Side;
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+}
+
+/** 映るかどうかを調べる点の間隔（マス） */
+const WATCH_STEP = 0.25;
+
+/**
+ * カメラに映る盗める面。面の区間ごとに「その面の商品を盗める場所」（面の前の通路のうち、その区間の盗みスポットから
+ * 盗みの判定半径 CONFIG.stealRadius 以内）を調べ、一部でもどれかのカメラの視野（world.ts と同じ: 画角・有効距離・
+ * 高い棚と壁による遮蔽）に入っていれば、その区間を返す。
+ * 盗みの判定そのものは距離だけなので棚の裏側からも届くが、ここでは面の前側だけを見る
+ * （裏の通路がカメラに映っていても、表の面は赤くしない）
+ */
+export function watchedFaces(data: CustomStageData, cams: readonly CustomCam[] = data.cams): WatchedFace[] {
+  if (cams.length === 0) return [];
+  const occ = occupancy(data);
+  const occluders = occluderCells(data);
+  // マス座標のまま world.ts の判定に渡す（平行移動しても結果は変わらない）
+  const camInfos: CamInfo[] = cams
+    .filter((c) => c.ax !== c.x || c.ay !== c.y)
+    .map((c, id) => ({ id, x: c.x, z: c.y, floor: 0, angle: Math.atan2(c.ay - c.y, c.ax - c.x), hfovDeg: CAM_HFOV_DEG, range: CAM_RANGE }));
+  const R = CONFIG.stealRadius;
+  const free = (x: number, y: number) => {
+    if (x <= 0 || x >= data.w || y <= 0 || y >= data.h) return false;
+    return !occ[Math.floor(y) * data.w + Math.floor(x)];
+  };
+  const out: WatchedFace[] = [];
+  data.shelves.forEach((s, shelf) => {
+    if (isProp(s)) return;
+    for (const run of faceRuns(data, occ, s)) {
+      const { side } = run;
+      const horizontal = side === 'n' || side === 's';
+      // 面の位置（面に垂直な軸の座標）と、外向きの符号
+      const face = side === 'n' ? s.y : side === 's' ? s.y + s.h : side === 'w' ? s.x : s.x + s.w;
+      const outward = side === 'n' || side === 'w' ? -1 : 1;
+      const a0 = (horizontal ? s.x : s.y) + run.start;
+      const a1 = a0 + run.len;
+      let seen = false;
+      // 面に沿って a、面から外へ d。スポットからの距離が R 以内の点だけを見る
+      for (let a = a0 - R; a <= a1 + R && !seen; a += WATCH_STEP) {
+        for (let d = WATCH_STEP / 2; d <= SPOT_OFF + R && !seen; d += WATCH_STEP) {
+          const x = horizontal ? a : face + outward * d;
+          const y = horizontal ? face + outward * d : a;
+          if (!free(x, y)) continue;
+          if (!run.spots.some((p) => Math.hypot(p.x - x, p.y - y) <= R)) continue;
+          seen = isSeenByCams(x, y, camInfos, occluders);
+        }
+      }
+      if (!seen) continue;
+      out.push(
+        horizontal
+          ? { shelf, side, x0: a0, y0: face, x1: a1, y1: face }
+          : { shelf, side, x0: face, y0: a0, x1: face, y1: a1 },
+      );
+    }
+  });
+  return out;
 }
 
 /**

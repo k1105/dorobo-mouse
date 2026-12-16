@@ -1,6 +1,7 @@
 import { createNet } from './net';
 import { Game } from './game/game';
 import { loadMouseModel } from './game/mouseModel';
+import { initPalette } from './game/modulePalette';
 import { loadStoreModules } from './game/storeModules';
 import { CAPSULE_Y } from './game/world';
 import { Lobby } from './ui/lobby';
@@ -22,6 +23,8 @@ async function boot(): Promise<void> {
     loadMouseModel(CAPSULE_Y),
     loadStoreModules().catch((e) => console.warn('店内モジュールを読み込めませんでした（棚は箱で表示します）', e)),
   ]);
+  // 店内の配色（同梱の配色＋このブラウザで変えた分）をモジュールと料金帯の色に反映する
+  initPalette();
 
   const lobby = new Lobby(app, net);
   // ゲームパッドでのメニュー操作（アプリの寿命と同じ。ゲーム中の入力は Game 側の Controls が読む）

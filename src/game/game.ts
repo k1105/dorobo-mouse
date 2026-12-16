@@ -1361,7 +1361,7 @@ export class Game {
 }
 
 /** メッシュ・スプライトのGPU資源を解放する（scene.traverse / Object3D.traverse 用） */
-function disposeObject(obj: THREE.Object3D): void {
+export function disposeObject(obj: THREE.Object3D): void {
   if (obj instanceof THREE.Mesh) {
     // 売り場の棚・商品（InstancedMesh）は、インスタンスごとの行列・色のバッファも解放する
     if (obj instanceof THREE.InstancedMesh) obj.dispose();
