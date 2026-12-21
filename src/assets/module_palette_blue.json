@@ -1,0 +1,39 @@
+{
+  "v": 1,
+  "colors": {
+    "basket_stack/M_red": "#f644a7",
+    "basket_stack/M_white": "#ffdf24",
+    "env/back": "#3177aa",
+    "env/core": "#3177aa",
+    "env/floorA": "#15bbcc",
+    "env/wall": "#15bbcc",
+    "exit_lintel/M_green": "#ff3400",
+    "exit_post/M_green": "#ff3400",
+    "exit_sign/M_green": "#ff3400",
+    "gondola_bay/M_blue": "#15bbcc",
+    "gondola_bay/M_blue_dark": "#15bbcc",
+    "gondola_end/M_blue": "#3177aa",
+    "island_base/M_blue_dark": "#15bbcc",
+    "island_sign/M_blue_dark": "#15bbcc",
+    "register/M_black": "#320005",
+    "register/M_blue": "#f644a7",
+    "register/M_dgrey": "#320005",
+    "register/M_screen": "#4ab5be",
+    "tier/3": "#eaff75",
+    "wallcase_bay/M_blue": "#15bbcc",
+    "wallcase_bay/M_blue_dark": "#15bbcc",
+    "wallcase_end/M_blue": "#3177aa"
+  },
+  "tex": {
+    "gondola_bay/M_tex_grid": {
+      "h": 126,
+      "s": 21,
+      "l": -25
+    },
+    "wallcase_bay/M_tex_grid": {
+      "h": 126,
+      "s": 21,
+      "l": -25
+    }
+  }
+}

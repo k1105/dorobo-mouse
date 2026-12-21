@@ -1,7 +1,7 @@
 import { createNet } from './net';
 import { Game } from './game/game';
 import { loadMouseModel } from './game/mouseModel';
-import { initPalette } from './game/modulePalette';
+import { initPalette, setTurnPalette } from './game/modulePalette';
 import { loadStoreModules } from './game/storeModules';
 import { CAPSULE_Y } from './game/world';
 import { Lobby } from './ui/lobby';
@@ -10,7 +10,7 @@ import { LogMonitor } from './ui/monitor';
 import { ModuleCatalog } from './ui/moduleCatalog';
 import { PadNav } from './ui/padnav';
 import { CONFIG } from './config';
-import { isStalePhase, type PhaseState } from './types';
+import { isStalePhase, miceTeamOf, type PhaseState } from './types';
 import { roundLabel } from './ui/text';
 
 async function boot(): Promise<void> {
@@ -37,11 +37,14 @@ async function boot(): Promise<void> {
     game = null;
     lobby.show();
   };
+  /** 店内の配色を、そのターンにまんびきするチーム用に切り替える（店内を作る前に呼ぶ） */
+  const useTurnPalette = (phase: PhaseState) => setTurnPalette(miceTeamOf(phase.round ?? 1, phase.firstMice ?? 'A'));
 
   // ステージエディタ（タイトル画面から開く。閉じるとタイトルに戻る）
   let editor: StageEditor | null = null;
   lobby.onOpenEditor = () => {
     if (editor) return;
+    setTurnPalette(null);
     lobby.hide();
     editor = new StageEditor(app, () => {
       editor?.dispose();
@@ -66,6 +69,7 @@ async function boot(): Promise<void> {
   let catalog: ModuleCatalog | null = null;
   lobby.onOpenModules = () => {
     if (catalog) return;
+    setTurnPalette(null);
     lobby.hide();
     catalog = new ModuleCatalog(app, () => {
       catalog?.dispose();
@@ -86,11 +90,13 @@ async function boot(): Promise<void> {
       }
       if (!game) {
         lobby.hide();
+        useTurnPalette(phase);
         game = new Game(app, net, room, players, phase);
         // 試合終了後のネクスト選択。各自がローカルに画面遷移する（phase の lobby 戻しはホストの「もう一度」が行う）
         game.onEndChoice = (choice) => {
           game?.dispose();
           game = null;
+          setTurnPalette(null);
           if (choice === 'rematch') lobby.returnToRoom();
           else if (choice === 'other') lobby.leaveRoom('rooms');
           else lobby.leaveRoom('title');
@@ -111,6 +117,7 @@ async function boot(): Promise<void> {
       // 最終結果〜ネクスト選択を見ている人の画面は、ホストが phase を lobby に戻しても消さない（各自が選んで抜ける）
       if (game?.inEndSequence) return;
       closeGame();
+      setTurnPalette(null);
     }
   };
 

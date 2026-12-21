@@ -1,11 +1,11 @@
 /**
- * 同梱ステージ。ステージエディタで書き出した JSON（docs/dorobo-stage-*.json）をそのまま読み込み、
+ * 同梱ステージ。ステージエディタで書き出した JSON（docs/stage_1221/dorobo-stage-*.json）をそのまま読み込み、
  * 組み込みステージとして登録する（全クライアントが同じデータを持つので、自作ステージのようにエリアへ配る必要がない）。
  * 追加するときは JSON を import して SOURCES に1行足す。
  */
-import cam6 from '../../docs/dorobo-stage-カメラ６_1106.json';
-import cam9 from '../../docs/dorobo-stage-カメラ９_1106.json';
-import cam12 from '../../docs/dorobo-stage-カメラ12_1106.json';
+import stage1 from '../../docs/stage_1221/dorobo-stage-ステージ1 (1) (1).json';
+import stage2 from '../../docs/stage_1221/dorobo-stage-ステージ2 (1).json';
+import stage3 from '../../docs/stage_1221/dorobo-stage-ステージ3.json';
 import { normalizeStageData, toStageDef, validateStage } from './customStage';
 import { registerStage, type StageDef } from './stages';
 
@@ -14,9 +14,9 @@ import { registerStage, type StageDef } from './stages';
  * JSON 内の id（作者のブラウザに保存されている自作ステージのID）とは別にして、同じステージの自作版と混ざらないようにする
  */
 const SOURCES: readonly { id: string; raw: unknown }[] = [
-  { id: 'cam6_1106', raw: cam6 },
-  { id: 'cam9_1106', raw: cam9 },
-  { id: 'cam12_1106', raw: cam12 },
+  { id: 'stage1_1221', raw: stage1 },
+  { id: 'stage2_1221', raw: stage2 },
+  { id: 'stage3_1221', raw: stage3 },
 ];
 
 function build(): StageDef[] {

@@ -4,6 +4,7 @@ import type { DoubtRule, FirstPick, LogMeta, MatchConfig, PhaseState, PlayerInfo
 import {
   DOUBT_RULE_LABELS,
   isMouseInRound,
+  miceTeamOf,
   isStalePhase,
   rolesOfTeam,
   TEAM_LABELS,
@@ -15,12 +16,18 @@ import { AVATAR_PALETTE, CONFIG } from '../config';
 import { DEFAULT_STAGE_ID, getStage, STAGES } from '../game/stages';
 import { BUNDLED_STAGES } from '../game/bundledStages';
 import { loadStages, registerCustomStage, validateStage, type CustomStageData } from '../game/customStage';
+import { setTurnPalette } from '../game/modulePalette';
 import { buildWorld, type MapData } from '../game/world';
 import { CostumePreview, type CostumeMember } from './costume';
 import { mouseThumb } from './mouseThumb';
-import logoUrl from '../assets/logo.png';
+import titleBgUrl from '../assets/title/title_bg.jpg';
+import gameStartUrl from '../assets/title/game_start.svg';
+import intro1Url from '../assets/title/intro_1.jpg';
+import intro2Url from '../assets/title/intro_2.jpg';
+import intro3Url from '../assets/title/intro_3.jpg';
+import intro4Url from '../assets/title/intro_4.jpg';
+import intro5Url from '../assets/title/intro_5.jpg';
 import { StrategyMapView } from './map';
-import { TitleBackdrop } from './titlebg';
 import { roundLabel, sideLabel, SIDE_MICE, SIDE_WATCH, turnLabel } from './text';
 
 type Screen = 'title' | 'intro' | 'name' | 'rooms' | 'room';
@@ -30,24 +37,16 @@ const LS_NAME = 'dorobo-name';
 /** アクティブなエリア一覧（roomIndex/r_{code}/{pid} = 名前。切断時に自動削除） */
 type RoomIndex = Record<string, Record<string, string>>;
 
-/** イントロダクション（世界観の紹介）の画面。資料の「要素 画面1 / 画面2」 */
-const INTRO_PAGES: string[][] = [
-  [
-    'ここは、ネズミたちが暮らす「タイニータウン」。',
-    'みんなちょっぴりヤンチャで、小競り合いは日常茶飯事。',
-    '',
-    'この街では「トレトレバトル」という',
-    '一風変わった戦いが繰り広げられている。',
-  ],
-  [
-    'スーパーを営むネズミたちは、',
-    'ライバル店に意地悪をすべく、“まんびき” を働こうとする。',
-    'しかしライバル店も黙っていない。',
-    '監視カメラで “まんびきチュー” のマウスを狙いにかかる。',
-    '',
-    'まんびき VS 監視。',
-    'スーパーを舞台にした、世界一小さな戦争が幕を開ける！',
-  ],
+/**
+ * イントロダクション（世界観の紹介）の画面。1ページ = 1枚絵（文章は絵に入っている。text は代替テキスト）。
+ * 絵は docs/まんびきlogo_お渡し＋ の PDF から書き出したもの
+ */
+const INTRO_PAGES: { img: string; text: string }[] = [
+  { img: intro1Url, text: 'ここは、ネズミたちが暮らす「タイニータウン」。みんなちょっぴりヤンチャで、小競り合いは日常茶飯事。' },
+  { img: intro2Url, text: 'この街では「トレトレバトル」という一風変わった戦いが繰り広げられている。' },
+  { img: intro3Url, text: 'スーパーを営むネズミたちは、ライバル店に意地悪をすべく、“まんびき” を働こうとする。' },
+  { img: intro4Url, text: 'しかしライバル店も黙っていない。監視カメラで “まんびきチュー” のマウスを狙いにかかる。' },
+  { img: intro5Url, text: 'まんびき VS 監視。スーパーを舞台にした、世界一小さな戦争が幕を開ける！' },
 ];
 
 function esc(s: string): string {
@@ -115,7 +114,6 @@ export class Lobby {
   private roomIndex: RoomIndex = {};
   private unsubRoomIndex: (() => void) | null = null;
   private preview: CostumePreview | null = null;
-  private backdrop: TitleBackdrop | null = null;
   /** 作戦会議のマップ（同じ seed・ステージなら作り直さない） */
   private strategyMap: { key: string; view: StrategyMapView } | null = null;
   /** 変装の色を決めたターン（`${set}-${round}`）。同じターンで2回決めない */
@@ -147,7 +145,6 @@ export class Lobby {
 
   private go(screen: Screen): void {
     if (this.screen === 'rooms' && screen !== 'rooms') this.unwatchRooms();
-    if (screen !== 'title') this.destroyBackdrop();
     this.screen = screen;
     if (screen === 'rooms') this.watchRooms();
     this.render();
@@ -174,20 +171,18 @@ export class Lobby {
     this.destroyPreview();
     this.root.innerHTML = `
       <div class="scr scr-title">
-        <div class="title-center">
-          <h1 class="title-logo"><img src="${logoUrl}" alt="まんびきチュー SUPER TINY WAR"></h1>
-          <button class="btn big" id="btn-title-start">PRESS TO START</button>
+        <img class="title-bg" src="${titleBgUrl}" alt="まんびきチュー SUPER TINY WAR">
+        <button class="title-start" id="btn-title-start"><img src="${gameStartUrl}" alt="GAME START"></button>
+        <div class="title-foot">
           <div class="title-tools">
             <button class="btn title-editor" id="btn-title-editor">🛠 ステージエディタ</button>
             <button class="btn title-editor" id="btn-title-monitor">📼 ログモニター</button>
             <button class="btn title-editor" id="btn-title-modules">🧩 モジュール一覧</button>
           </div>
+          <span class="mode-badge title-mode">${this.modeLabel()}</span>
         </div>
-        <span class="mode-badge title-mode">${this.modeLabel()}</span>
       </div>
     `;
-    if (!this.backdrop) this.backdrop = new TitleBackdrop();
-    this.root.querySelector('.scr-title')!.prepend(this.backdrop.el);
     this.root.querySelector<HTMLButtonElement>('#btn-title-start')!.onclick = () => {
       this.introPage = 0;
       this.go('intro');
@@ -195,11 +190,6 @@ export class Lobby {
     this.root.querySelector<HTMLButtonElement>('#btn-title-editor')!.onclick = () => this.onOpenEditor?.();
     this.root.querySelector<HTMLButtonElement>('#btn-title-monitor')!.onclick = () => this.onOpenMonitor?.();
     this.root.querySelector<HTMLButtonElement>('#btn-title-modules')!.onclick = () => this.onOpenModules?.();
-  }
-
-  private destroyBackdrop(): void {
-    this.backdrop?.dispose();
-    this.backdrop = null;
   }
 
   /** イントロダクション（世界観や楽しみ方を端的に紹介する画面。SKIP で飛ばせる） */
@@ -210,7 +200,7 @@ export class Lobby {
     this.root.innerHTML = `
       <div class="scr scr-intro">
         <div class="intro-box">
-          <p class="intro-text">${page.map((l) => (l ? esc(l) : '&nbsp;')).join('<br>')}</p>
+          <img class="intro-img" src="${page.img}" alt="${esc(page.text)}">
           <div class="intro-nav">
             <span class="intro-dots">${INTRO_PAGES.map((_, i) => `<i class="${i === this.introPage ? 'on' : ''}"></i>`).join('')}</span>
             <button class="btn big" id="btn-intro-next">${last ? 'はじめる' : 'つぎへ'}</button>
@@ -950,6 +940,8 @@ export class Lobby {
     const team = teamOf(me?.role ?? 'none');
     const firstMice = this.phase.firstMice ?? 'A';
     const isThief = !!me && isMouseInRound(me.role, round, firstMice);
+    // 店内の配色をこのターン用に切り替える（マップの棚の色が配色から決まるので、マップを作る前に）
+    setTurnPalette(miceTeamOf(round, firstMice));
     const multi = (this.phase.sets ?? 1) > 1;
     const progress = multi ? `${roundLabel(this.phase.set ?? 1)}・${turnLabel(round)}` : turnLabel(round);
     const fmt = (until: number) => {
@@ -1009,7 +1001,6 @@ export class Lobby {
   hide(): void {
     this.root.classList.add('hidden');
     this.destroyPreview();
-    this.destroyBackdrop();
     this.destroyStrategyMap();
     window.clearInterval(this.timerId);
   }
@@ -1023,7 +1014,6 @@ export class Lobby {
     for (const u of this.unsubs) u();
     this.unwatchRooms();
     this.destroyPreview();
-    this.destroyBackdrop();
     this.destroyStrategyMap();
     window.clearInterval(this.timerId);
     this.root.remove();

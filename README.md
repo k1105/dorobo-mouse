@@ -131,6 +131,7 @@ npm run dev
 {
   "rules": {
     "rooms": { ".read": true, ".write": true },
+    "roomIndex": { ".read": true, ".write": true },
     "logIndex": { ".read": true, ".write": true },
     "logs": { ".read": true, ".write": true }
   }

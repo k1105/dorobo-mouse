@@ -6,9 +6,16 @@
  * 同梱の配色は src/assets/module_palette.json（全クライアント共通）。ステージエディタの「色」で変えた内容は
  * このブラウザ（localStorage）に保存され、同梱の配色より優先される。全員に反映するには、エディタで JSON を書き出して
  * src/assets/module_palette.json を差し替える。
+ *
+ * 対戦中（作戦会議〜ターン）は、まんびきしているチームに応じたターン用の配色に切り替わる（setTurnPalette）。
+ * TEAM BLUE がまんびきするターンは module_palette_pink.json、TEAM PINK がまんびきするターンは module_palette_blue.json
+ * （まんびきされる側＝監視サイドの店の色）。ターン用の配色は保存せず、対戦を抜けると上の配色に戻る。
  */
 import bundledRaw from '../assets/module_palette.json';
+import turnBlueRaw from '../assets/module_palette_blue.json';
+import turnPinkRaw from '../assets/module_palette_pink.json';
 import { PRICE_TIERS } from '../config';
+import type { Team } from '../types';
 import { allStoreModules, setModuleSolidColor, setModuleTexShift, storeModule } from './storeModules';
 
 /** テクスチャの色ずらし。h=色相の回転（度。-180〜180） / s=彩度 / l=明度（どちらも -100〜100。0 で元のまま） */
@@ -82,6 +89,27 @@ const copy = (p: PaletteData): PaletteData => JSON.parse(JSON.stringify(p)) as P
 let current: PaletteData = copy(bundled);
 let version = 0;
 
+/** まんびきしているチームごとのターン用の配色（A = TEAM PINK がまんびき → 青の店 / B = TEAM BLUE がまんびき → ピンクの店） */
+const TURN_PALETTES: Record<Team, PaletteData> = {
+  A: normalizePalette(turnBlueRaw) ?? EMPTY,
+  B: normalizePalette(turnPinkRaw) ?? EMPTY,
+};
+/** 対戦中だけ current の代わりに効かせる配色（null なら current） */
+let turnPalette: PaletteData | null = null;
+/** いま画面に出ている配色 */
+const shown = (): PaletteData => turnPalette ?? current;
+
+/**
+ * 対戦のターン用の配色に切り替える（miceTeam = そのターンにまんびきするチーム。null で普段の配色に戻す）。
+ * 料金帯とコード製の部分の色は置いた時点で固定されるので、店内（Game・マップ）を作る前に呼ぶ
+ */
+export function setTurnPalette(miceTeam: Team | null): void {
+  const next = miceTeam ? TURN_PALETTES[miceTeam] : null;
+  if (next === turnPalette) return;
+  turnPalette = next;
+  applyAll();
+}
+
 /**
  * 配色が変わるたびに増える番号。料金帯の色とコード製の部分の色は、置いた時点の色が固定されるので、
  * この番号が変わっていたらシーンを作り直す（モジュールの単色・テクスチャはその場で変わる）
@@ -114,7 +142,7 @@ function save(): boolean {
 function applyTex(moduleId: string, material: string): void {
   const mod = storeModule(moduleId);
   if (!mod) return;
-  const t = current.tex[solidKey(moduleId, material)];
+  const t = shown().tex[solidKey(moduleId, material)];
   setModuleTexShift(mod, material, t?.h ?? 0, (t?.s ?? 0) / 100, (t?.l ?? 0) / 100);
 }
 
@@ -123,7 +151,7 @@ function applyAll(): void {
   for (const mod of allStoreModules()) {
     for (const slot of mod.slots) {
       if (slot.kind === 'solid') {
-        const c = current.colors[solidKey(mod.id, slot.name)];
+        const c = shown().colors[solidKey(mod.id, slot.name)];
         setModuleSolidColor(mod, slot.name, c ? fromHex(c) : null);
       } else if (slot.kind === 'tex') {
         applyTex(mod.id, slot.name);
@@ -132,7 +160,7 @@ function applyAll(): void {
   }
   // 料金帯の色は config.PRICE_TIERS を書き換える（棚・マップ・エディタが同じ配列を見ている）
   PRICE_TIERS.forEach((t, i) => {
-    const c = current.colors[tierKey(i)];
+    const c = shown().colors[tierKey(i)];
     t.color = c ? fromHex(c) : TIER_BASE[i];
   });
   version++;
@@ -156,7 +184,7 @@ export function tierBaseColor(i: number): number {
 
 /** コードで作っている部分のいまの色 */
 export function envColor(id: EnvId): number {
-  const c = current.colors[envKey(id)];
+  const c = shown().colors[envKey(id)];
   return c ? fromHex(c) : ENV_SLOTS.find((s) => s.id === id)!.base;
 }
 

@@ -195,65 +195,73 @@ body,
   color: #b6bdc9;
 }
 
-/* ---- タイトル（全画面ヒーロー。背景は3Dの売り場を俯瞰でゆっくり見せる） ---- */
+/* ---- タイトル（全画面ヒーロー。背景は1枚絵＝ロゴ入り。下に GAME START ボタン） ---- */
 .scr-title {
   position: relative;
   height: 100%;
   min-height: 100%;
   padding: 0;
-  justify-content: center;
-  align-items: center;
   overflow: hidden;
+  background: #fff3c4;
 }
 .title-bg {
   position: absolute;
   inset: 0;
   z-index: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
 }
-.title-bg canvas {
+/* GAME START のボタン（画像そのものがボタン。背景のロゴの下に置く） */
+.title-start {
+  position: absolute;
+  z-index: 1;
+  left: 50%;
+  bottom: 8vh;
+  transform: translateX(-50%);
+  height: 16vh;
+  aspect-ratio: 872.77 / 407.66;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: none;
+  cursor: pointer;
+  line-height: 0;
+  filter: drop-shadow(0 0 8px #fff) drop-shadow(0 0 16px #fff);
+  transition: transform 0.12s ease;
+}
+.title-start img {
   display: block;
   width: 100%;
   height: 100%;
 }
-.title-center {
-  position: relative;
+.title-start:hover {
+  transform: translateX(-50%) scale(1.06);
+}
+.title-start:active {
+  transform: translateX(-50%) scale(0.97);
+}
+.title-start.pad-focus {
+  outline-color: #ff501a !important;
+}
+.title-foot {
+  position: absolute;
   z-index: 1;
+  left: 16px;
+  right: 16px;
+  bottom: 12px;
   display: flex;
-  flex-direction: column;
   align-items: center;
-  gap: 26px;
-  text-align: center;
+  justify-content: space-between;
+  gap: 12px;
+  pointer-events: none;
 }
-.title-kicker {
-  font-size: 16px;
-  color: #d6dbe4;
-  letter-spacing: 0.06em;
-  text-shadow: 0 2px 12px rgba(0, 0, 0, 0.8);
-}
-/* ロゴ画像（docs/logo.pdf を透過PNGにしたもの。SUPER TINY WAR のステッカー込み） */
-.title-logo {
-  line-height: 0;
-}
-.title-logo img {
-  display: block;
-  width: min(720px, 78vw);
-  max-height: 48vh;
-  object-fit: contain;
-  filter: drop-shadow(0 10px 30px rgba(0, 0, 0, 0.6));
-}
-.title-center .btn.big {
-  margin-top: 8px;
-  font-size: 26px;
-  padding: 18px 88px;
-  box-shadow: 0 12px 40px rgba(255, 179, 0, 0.35);
+.title-foot > * {
+  pointer-events: auto;
 }
 .title-mode {
-  position: absolute;
-  bottom: 22px;
-  left: 0;
-  right: 0;
-  text-align: center;
-  z-index: 1;
+  color: #7a5a14;
 }
 
 /* ---- 名前入力 ---- */
@@ -272,30 +280,51 @@ body,
   font-weight: 800;
 }
 
-/* ---- イントロダクション（世界観の紹介。SKIP で飛ばせる） ---- */
+/* ---- イントロダクション（世界観の紹介。1ページ1枚絵で、文章は絵に入っている。SKIP で飛ばせる） ---- */
 .scr-intro {
+  height: 100%;
+  padding: 0;
+  gap: 0;
   justify-content: center;
   align-items: center;
+  overflow: hidden;
+  /* 絵のふちの黄色と同じ色。画面の比率が 16:9 でなくても地続きに見える */
+  background: #fbcf0c;
 }
 .intro-box {
-  width: min(760px, 100%);
   display: flex;
   flex-direction: column;
-  gap: 36px;
   align-items: center;
-  text-align: center;
 }
-.intro-text {
-  font-size: clamp(17px, 2vw, 22px);
-  line-height: 2;
-  color: #e9ecf1;
-  min-height: 7em;
+.intro-img {
+  display: block;
+  width: min(100vw, calc((100vh - 76px) * 16 / 9));
+  aspect-ratio: 16 / 9;
 }
 .intro-nav {
+  height: 76px;
+  padding-bottom: 12px;
   display: flex;
-  flex-direction: column;
   align-items: center;
-  gap: 14px;
+  gap: 22px;
+}
+.intro-nav .btn.big {
+  font-size: 18px;
+  padding: 10px 44px;
+  background: #ff501a;
+  color: #fff;
+}
+.intro-nav .link-btn {
+  margin-left: 0;
+  font-size: 13px;
+  font-weight: 700;
+  color: #5a3d00;
+}
+.intro-nav .link-btn:hover {
+  color: #ff501a;
+}
+.intro-nav .pad-focus {
+  outline-color: #ff501a !important;
 }
 .intro-dots {
   display: flex;
@@ -305,10 +334,10 @@ body,
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: #3a4453;
+  background: rgba(90, 61, 0, 0.3);
 }
 .intro-dots i.on {
-  background: #ffb300;
+  background: #ff501a;
 }
 
 /* ---- エリア（住所）の選択 / 新設 ---- */
@@ -936,6 +965,288 @@ body,
   .team-grid,
   .planning {
     grid-template-columns: 1fr;
+  }
+}
+
+/* =========================================================
+   ロビーの紙の配色（名前 / エリア一覧 / ロビー / 作戦会議）。
+   タイトル・イントロの絵に合わせる: 黄色のふち（#fbcf0c）に白い角丸の台紙、アクセントは朱色（#ff501a）、文字はこげ茶。
+   上のロビー用スタイル（暗い配色）を .lobby の中だけ上書きする。エディタ・ログモニター・ゲーム中の HUD は対象外。
+   ========================================================= */
+.lobby {
+  background: #fbcf0c;
+  color: #2b1a00;
+}
+/* 白い角丸の台紙（イントロの絵の枠と同じ見た目）。タイトルとイントロは1枚絵なので除く */
+.lobby .scr:not(.scr-title):not(.scr-intro) {
+  min-height: calc(100% - 56px);
+  margin: 28px;
+  padding: 36px 48px 40px;
+  background: #fff;
+  border-radius: 56px;
+}
+.lobby .pad-focus {
+  outline-color: #2b1a00 !important;
+}
+.lobby .title-start.pad-focus,
+.lobby .intro-nav .pad-focus {
+  outline-color: #ff501a !important;
+}
+.lobby .scr-head h1,
+.lobby .name-box h1 {
+  color: #ff501a;
+  font-weight: 900;
+}
+.lobby .scr-head .crumb {
+  color: #7a5a14;
+}
+.lobby .scr-head .crumb b {
+  color: #ff501a;
+}
+.lobby .link-btn {
+  color: #7a5a14;
+}
+.lobby .link-btn:hover {
+  color: #ff501a;
+}
+.lobby .link-btn.pill {
+  border-color: #e0c770;
+  color: #5a3d00;
+}
+.lobby .link-btn.pill:hover {
+  border-color: #ff501a;
+}
+.lobby .lobby-note {
+  color: #5a4410;
+}
+.lobby .lobby-note.dim {
+  color: #8a7440;
+}
+/* ボタン: 主ボタンは朱色のベタ、それ以外は朱色の線。どちらも丸い */
+.lobby .scr:not(.scr-title) .btn {
+  border: 2px solid #ff501a;
+  border-radius: 999px;
+  background: #fff;
+  color: #ff501a;
+  font-weight: 700;
+}
+.lobby .scr:not(.scr-title) .btn:hover:not(:disabled) {
+  filter: none;
+  background: #fff1ea;
+}
+.lobby .scr:not(.scr-title) .btn.big {
+  background: #ff501a;
+  color: #fff;
+  font-weight: 800;
+}
+.lobby .scr:not(.scr-title) .btn.big:hover:not(:disabled) {
+  background: #ff6a3a;
+}
+.lobby .scr .btn.big.accent {
+  border-color: #f644a7;
+  background: #f644a7;
+  color: #fff;
+}
+.lobby .scr .btn.big.accent:hover:not(:disabled) {
+  background: #f866b8;
+}
+.lobby .section-title {
+  color: #2b1a00;
+}
+.lobby .section-title small {
+  color: #8a7440;
+}
+.lobby .panel {
+  background: #fff6d0;
+  border: none;
+  border-radius: 24px;
+  padding: 20px 22px;
+}
+.lobby input[type='text'],
+.lobby input:not([type]) {
+  border: 2px solid #f0d98a;
+  background: #fff;
+  color: #2b1a00;
+}
+.lobby input::placeholder {
+  color: #c4b078;
+}
+.lobby input:focus {
+  border-color: #ff501a;
+}
+.lobby label {
+  color: #5a4410;
+}
+.lobby .address-or {
+  color: #8a7440;
+}
+.lobby .address-big {
+  color: #ff501a;
+}
+.lobby .create-details {
+  border: 2px solid #f0d98a;
+  border-radius: 16px;
+  padding: 10px 14px;
+}
+.lobby .create-details summary,
+.lobby .settings-toggle {
+  color: #2b1a00;
+}
+.lobby .create-details summary small,
+.lobby .settings-toggle small {
+  color: #8a7440;
+}
+.lobby .modal-backdrop {
+  background: rgba(90, 61, 0, 0.5);
+}
+.lobby .modal {
+  background: #fff;
+  border: none;
+  border-radius: 36px;
+  padding: 30px 34px;
+  box-shadow: 0 20px 60px rgba(90, 61, 0, 0.35);
+}
+.lobby .modal h2 {
+  color: #ff501a;
+  font-weight: 900;
+}
+.lobby .modal.rules p {
+  color: #4a3810;
+}
+.lobby .seg,
+.lobby .stage-pick {
+  border: 2px solid #f0d98a;
+  background: #fff;
+  color: #5a4410;
+}
+.lobby .seg.selected,
+.lobby .stage-pick.selected {
+  border-color: #ff501a;
+  background: #ff501a;
+  color: #fff;
+}
+.lobby .seg:disabled:not(.selected),
+.lobby .stage-pick:disabled:not(.selected) {
+  color: #b9a66c;
+}
+.lobby .set-label {
+  color: #5a4410;
+}
+.lobby .room-card {
+  border: 2px solid #f0d98a;
+  border-radius: 16px;
+  background: #fff;
+  color: #2b1a00;
+}
+.lobby .room-card:hover {
+  border-color: #ff501a;
+  background: #fff9e3;
+}
+.lobby .room-members {
+  color: #5a4410;
+}
+.lobby .room-count {
+  color: #5a3d00;
+  background: #ffe98a;
+}
+.lobby .room-empty {
+  border: 2px dashed #e0c770;
+  border-radius: 16px;
+  color: #8a7440;
+}
+/* チーム */
+.lobby .team-card.team-a .team-name {
+  color: #f644a7;
+}
+.lobby .team-card.team-b .team-name {
+  color: #1f9fd6;
+}
+.lobby .team-name small {
+  color: #ff501a;
+}
+.lobby .team-hint {
+  color: #8a7440;
+}
+.lobby .cap-slot {
+  color: #2b1a00;
+}
+.lobby .cap {
+  color: #c9a93a;
+}
+.lobby .cap img {
+  filter: drop-shadow(0 8px 10px rgba(90, 61, 0, 0.25));
+}
+.lobby .cap-slot.empty .cap img {
+  filter: brightness(0);
+  opacity: 0.1;
+}
+.lobby .cap-slot.empty .cap {
+  border: 2px dashed #e0c770;
+  background: #fffbe8;
+}
+.lobby .cap-slot.empty:hover:not(:disabled) .cap {
+  border-color: #ff501a;
+  color: #ff501a;
+  background: #fff1ea;
+}
+.lobby .cap-slot.me .cap {
+  outline-color: #ff501a;
+}
+.lobby .cap-slot.empty .cap-name {
+  color: #8a7440;
+}
+.lobby .first-pick-label {
+  color: #ff501a;
+}
+.lobby .status-line,
+.lobby .status-block .status-line {
+  color: #2b1a00;
+}
+.lobby .status-block .status-line.dim {
+  color: #8a7440;
+}
+/* 画面下の固定バーは、台紙の下端（黄色のふちの内側）に合わせる */
+.lobby .room-footer {
+  left: 28px;
+  right: 28px;
+  bottom: 28px;
+  padding: 26px 48px 24px;
+  border-radius: 0 0 56px 56px;
+  background: linear-gradient(rgba(255, 255, 255, 0), #fff 40%);
+}
+/* 作戦会議 */
+.lobby .costume-timer {
+  color: #5a4410;
+}
+.lobby .costume-timer-num {
+  color: #ff501a;
+}
+.lobby .planning-role {
+  background: #fff;
+  color: #2b1a00;
+}
+.lobby .planning-role.a small {
+  color: #f644a7;
+}
+.lobby .planning-role.b small {
+  color: #1f9fd6;
+}
+.lobby .costume-preview {
+  background: radial-gradient(circle at 50% 40%, #fff, #ffe98a);
+}
+@media (max-width: 900px) {
+  .lobby .scr:not(.scr-title):not(.scr-intro) {
+    margin: 14px;
+    min-height: calc(100% - 28px);
+    padding: 26px 22px 30px;
+    border-radius: 36px;
+  }
+  .lobby .room-footer {
+    left: 14px;
+    right: 14px;
+    bottom: 14px;
+    padding: 22px 22px 18px;
+    border-radius: 0 0 36px 36px;
   }
 }
 
