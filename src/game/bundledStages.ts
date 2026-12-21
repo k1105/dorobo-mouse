@@ -1,11 +1,12 @@
 /**
- * 同梱ステージ。ステージエディタで書き出した JSON（docs/stage_1221/dorobo-stage-*.json）をそのまま読み込み、
+ * 同梱ステージ。ステージエディタで書き出した JSON（src/assets/stages/*.json）をそのまま読み込み、
  * 組み込みステージとして登録する（全クライアントが同じデータを持つので、自作ステージのようにエリアへ配る必要がない）。
- * 追加するときは JSON を import して SOURCES に1行足す。
+ * 追加するときは JSON を src/assets/stages/ に置いて import し、SOURCES に1行足す
+ * （docs/ は git の管理対象外なので、そこから import するとデプロイ先でビルドできない）。
  */
-import stage1 from '../../docs/stage_1221/dorobo-stage-ステージ1 (1) (1).json';
-import stage2 from '../../docs/stage_1221/dorobo-stage-ステージ2 (1).json';
-import stage3 from '../../docs/stage_1221/dorobo-stage-ステージ3.json';
+import stage1 from '../assets/stages/stage1_1221.json';
+import stage2 from '../assets/stages/stage2_1221.json';
+import stage3 from '../assets/stages/stage3_1221.json';
 import { normalizeStageData, toStageDef, validateStage } from './customStage';
 import { registerStage, type StageDef } from './stages';
 
