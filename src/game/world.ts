@@ -1025,6 +1025,18 @@ export function setCapsuleColor(mesh: THREE.Group, color: number, k = 1): void {
 const tmpColor = new THREE.Color();
 
 /**
+ * ネズミを明るく光らせる／戻す（監視サイドのカーソルが当たっている相手のハイライト）。
+ * 体・服のマテリアルはネズミごとに持っているので、ほかのネズミには影響しない
+ */
+export function setCapsuleHighlight(mesh: THREE.Group, on: boolean): void {
+  const mats = [mesh.userData.clothesMat, ...(mesh.userData.furMats as THREE.MeshStandardMaterial[])];
+  for (const m of mats as THREE.MeshStandardMaterial[]) {
+    m.emissive.setHex(on ? 0xffffff : 0x000000);
+    m.emissiveIntensity = on ? 0.45 : 0;
+  }
+}
+
+/**
  * 盗みモーション: 手の球体を体の前に出し、左右交互に上下・前後させて棚をあさっているように見せる。
  * active=false なら手を隠す。t は秒（ゲーム時刻）。自分と他プレイヤーの両方で同じ動きを再生する
  */
@@ -1043,6 +1055,28 @@ export function animateStealHands(mesh: THREE.Group, active: boolean, t: number)
       side * HAND_X + Math.sin(phase * 1.7) * amp * 0.5,
       HAND_Y + Math.sin(phase) * amp,
       HAND_Z + Math.cos(phase) * amp * 0.6,
+    );
+  }
+}
+
+/**
+ * 商品を手に取るしぐさ（NPC 用）: 片手を体の横から (dirX, dirZ) の向き（ネズミのローカル座標。前方 +z）へ length だけ伸ばす。
+ * reach は進み具合（0〜1）。0 なら手を隠す
+ */
+export function animateReachHand(mesh: THREE.Group, reach: number, dirX: number, dirZ: number, length: number): void {
+  const hands = mesh.userData.hands as THREE.Mesh[] | undefined;
+  if (!hands) return;
+  // 棚のある側の手を使う
+  const use = dirX < 0 ? 0 : 1;
+  for (let i = 0; i < hands.length; i++) {
+    const hand = hands[i];
+    hand.visible = reach > 0 && i === use;
+    if (!hand.visible) continue;
+    const side = i === 0 ? -1 : 1;
+    hand.position.set(
+      side * HAND_X + (dirX * length - side * HAND_X) * reach,
+      HAND_Y + 0.15 * reach,
+      dirZ * length * reach,
     );
   }
 }

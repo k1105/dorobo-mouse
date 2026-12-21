@@ -30,8 +30,10 @@ export class NpcSim {
   private segs: Segment[] = [];
   private genUntil = 0;
   private searchIdx = 0;
+  private seed: number;
 
   constructor(seed: number, nav: NavGrid) {
+    this.seed = seed;
     this.rng = mulberry32(seed);
     this.nav = nav;
     this.speed =
@@ -131,8 +133,8 @@ export class NpcSim {
     while (this.genUntil < t + 5) this.genNextTrip();
   }
 
-  /** 経過時間 t 秒での位置・向き・フロアを返す（高さは world.heightAt で求める） */
-  posAt(t: number): { x: number; z: number; ry: number; layer: number } {
+  /** 経過時間 t 秒に居る区間の番号 */
+  private segIndexAt(t: number): number {
     this.ensure(t);
     // 前回のインデックスから前方に探す（tは単調増加なのでO(1)）
     if (this.searchIdx >= this.segs.length || this.segs[this.searchIdx].t0 > t) {
@@ -144,7 +146,32 @@ export class NpcSim {
     ) {
       this.searchIdx++;
     }
-    const s = this.segs[this.searchIdx];
+    return this.searchIdx;
+  }
+
+  /**
+   * 商品を手に取るしぐさの進み具合（0 = していない、1 = 手を伸ばしきった）。
+   * 立ち止まっている区間のうち抽選に当たった区間で、立ち止まって少ししてから 1 回だけ手を伸ばして戻す。
+   * 抽選は seed と区間の番号だけで決めて rng は使わない（しぐさの有無で移動の乱数列＝位置が変わらないように）
+   */
+  reachAt(t: number): number {
+    const i = this.segIndexAt(t);
+    const s = this.segs[i];
+    if (i === 0 || s.x0 !== s.x1 || s.z0 !== s.z1) return 0; // 歩いている・開始直後の待機
+    const sec = CONFIG.npcReachSec;
+    const spare = s.t1 - s.t0 - sec;
+    if (spare < 0.3 || hash01(this.seed, i, 0x5eac) >= CONFIG.npcReachChance) return 0;
+    // 立ち止まってすぐ〜立ち去る直前のどこかで始める
+    const start = s.t0 + 0.2 + hash01(this.seed, i, 0x7a11) * (spare - 0.3);
+    const u = (t - start) / sec;
+    if (u <= 0 || u >= 1) return 0;
+    // 伸ばす → 少し止める → 戻す
+    return Math.min(1, 1.6 * Math.sin(u * Math.PI));
+  }
+
+  /** 経過時間 t 秒での位置・向き・フロアを返す（高さは world.heightAt で求める） */
+  posAt(t: number): { x: number; z: number; ry: number; layer: number } {
+    const s = this.segs[this.segIndexAt(t)];
     const dur = s.t1 - s.t0;
     const k = dur <= 0 ? 1 : Math.min(1, Math.max(0, (t - s.t0) / dur));
     const x = s.x0 + (s.x1 - s.x0) * k;

@@ -52,6 +52,34 @@ export function toDoubtRule(v: unknown): DoubtRule {
   return v === 'thief' ? 'thief' : 'player';
 }
 
+/**
+ * 切り替えできる機能（ホストがロビーの「くわしい設定」で決め、START 時に phase へ写して試合中持ち回る）
+ */
+export interface MatchOptions {
+  /** マーク: 監視サイドはクリックでマーク（疑わしい相手に印を付ける）、ダブルクリックでダウト。OFF ならクリックでダウト */
+  mark: boolean;
+  /** 万引きの通達: 盗みが成功した棚の場所を、遅れて監視サイドのカメラマップに出す */
+  stealAlert: boolean;
+  /** 万引きの通達までの遅れ（秒。0〜CONFIG.stealAlertDelayMaxSec） */
+  stealAlertDelaySec: number;
+  /** NPC のしぐさ: 一般客が棚の前で立ち止まったとき、商品を手に取る（片手が棚へ伸びて戻る）ことがある */
+  npcReach: boolean;
+}
+
+/** 外から来た値（ルーム・phase）を機能の設定に整える。未指定・不正な値は OFF / 既定の遅れ */
+export function toMatchOptions(v: unknown): MatchOptions {
+  const o = (v ?? {}) as Partial<Record<keyof MatchOptions, unknown>>;
+  const delay = Number(o.stealAlertDelaySec);
+  return {
+    mark: o.mark === true,
+    stealAlert: o.stealAlert === true,
+    stealAlertDelaySec: Number.isFinite(delay)
+      ? Math.max(0, Math.min(CONFIG.stealAlertDelayMaxSec, delay))
+      : CONFIG.stealAlertDelaySec,
+    npcReach: o.npcReach === true,
+  };
+}
+
 export function otherTeam(team: Team): Team {
   return team === 'A' ? 'B' : 'A';
 }
@@ -104,6 +132,8 @@ export interface MatchConfig {
   custom?: Record<string, unknown>;
   /** ダウトの成立条件。未指定なら player */
   doubtRule?: DoubtRule;
+  /** 切り替えできる機能（マーク・万引きの通達）。未指定ならすべて OFF */
+  options?: MatchOptions;
 }
 
 /** 各セットの勝敗から獲得セット数を数える（同点は両者に入れない） */
@@ -139,6 +169,8 @@ export interface PhaseState {
   stages?: string[];
   /** ダウトの成立条件（START 時の設定を持ち回る）。未指定なら player */
   doubtRule?: DoubtRule;
+  /** 切り替えできる機能（START 時の設定を持ち回る）。未指定ならすべて OFF */
+  options?: MatchOptions;
   /** 終了したセットの結果（進行中のセットは含まない） */
   results?: SetResult[];
   /** 現在のセットのステージID（game/stages.ts）。未指定ならスタンダード */
@@ -164,7 +196,8 @@ export function isStalePhase(phase: PhaseState): boolean {
   }
   if (phase.phase !== 'playing' || !phase.startAt) return false;
   return (
-    Date.now() - phase.startAt > (CONFIG.introSec + CONFIG.countdownSec + CONFIG.roundTimeSec + 30) * 1000
+    Date.now() - phase.startAt >
+    (CONFIG.introSec + CONFIG.countdownSec + CONFIG.roundTimeSec + CONFIG.timeUpSec + 30) * 1000
   );
 }
 

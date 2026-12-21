@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { NetAdapter } from '../net';
-import type { DoubtRule, FirstPick, LogMeta, MatchConfig, PhaseState, PlayerInfo, Role, Team } from '../types';
+import type { DoubtRule, FirstPick, LogMeta, MatchConfig, MatchOptions, PhaseState, PlayerInfo, Role, Team } from '../types';
 import {
   DOUBT_RULE_LABELS,
   isMouseInRound,
@@ -11,6 +11,7 @@ import {
   TEAM_NAMES,
   teamOf,
   toDoubtRule,
+  toMatchOptions,
 } from '../types';
 import { AVATAR_PALETTE, CONFIG } from '../config';
 import { DEFAULT_STAGE_ID, getStage, STAGES } from '../game/stages';
@@ -423,9 +424,14 @@ export class Lobby {
    * 試合構成（ラウンド数とステージ）を書き換える。ホストだけが、ロビーの「くわしい設定」から呼ぶ。
    * 自作ステージは作成者のブラウザにしか無いので、データごとエリアに書いて全員に配る
    */
-  private setMatch(sets: number, stages: string[], doubtRule: DoubtRule = toDoubtRule(this.match.doubtRule)): void {
+  private setMatch(
+    sets: number,
+    stages: string[],
+    doubtRule: DoubtRule = toDoubtRule(this.match.doubtRule),
+    options: MatchOptions = toMatchOptions(this.match.options),
+  ): void {
     if (!this.room || !this.isHost()) return;
-    const match: MatchConfig = { sets, stages, doubtRule };
+    const match: MatchConfig = { sets, stages, doubtRule, options };
     const custom: Record<string, unknown> = {};
     for (const id of stages) {
       const local = this.customStages.find((st) => st.id === id);
@@ -518,7 +524,12 @@ export class Lobby {
         const stages = Array.isArray(m?.stages) ? m.stages.map((id) => getStage(id).id) : [];
         const sets = Math.max(1, Math.floor(Number(m?.sets) || stages.length || 1));
         while (stages.length < sets) stages.push(stages[stages.length - 1] ?? DEFAULT_STAGE_ID);
-        this.match = { sets, stages: stages.slice(0, sets), doubtRule: toDoubtRule(m?.doubtRule) };
+        this.match = {
+          sets,
+          stages: stages.slice(0, sets),
+          doubtRule: toDoubtRule(m?.doubtRule),
+          options: toMatchOptions(m?.options),
+        };
         this.matchLoaded = true;
         this.render();
         this.onUpdate?.(room, this.players, this.phase);
@@ -683,6 +694,17 @@ export class Lobby {
     const canEdit = isHost && !busy;
     const stageNames = [...new Set(this.match.stages.map((id) => getStage(id).name))];
     const doubtRule = toDoubtRule(this.match.doubtRule);
+    const options = toMatchOptions(this.match.options);
+    /** ON / OFF の切り替えボタン（data-opt に機能名、data-on に 1 / 0） */
+    const onOffHtml = (name: 'mark' | 'stealAlert' | 'npcReach', on: boolean): string =>
+      [true, false]
+        .map(
+          (v) =>
+            `<button class="seg ${v === on ? 'selected' : ''}" data-opt="${name}" data-on="${v ? 1 : 0}" ${
+              canEdit ? '' : 'disabled'
+            }>${v ? 'ON' : 'OFF'}</button>`,
+        )
+        .join('');
     const settingsNote = canEdit
       ? '🛠 は自作ステージ。タイトル画面の「ステージエディタ」で作ったものがここに出ます'
       : isHost
@@ -712,6 +734,31 @@ export class Lobby {
                   }>${DOUBT_RULE_LABELS[r]}</button>`,
               )
               .join('')}</div>
+            <h3 class="section-title">マーク <small>${
+              options.mark
+                ? `${SIDE_WATCH}はクリックでマーク（疑わしい相手に印を付ける）、ダブルクリックでダウト`
+                : `OFF（${SIDE_WATCH}はクリックでダウト）`
+            }</small></h3>
+            <div class="seg-row">${onOffHtml('mark', options.mark)}</div>
+            <h3 class="section-title">万引きの通達 <small>${
+              options.stealAlert
+                ? `盗みが成功すると、盗まれた棚の場所が遅れて${SIDE_WATCH}のカメラマップに出る`
+                : 'OFF（盗まれても知らされない）'
+            }</small></h3>
+            <div class="seg-row">${onOffHtml('stealAlert', options.stealAlert)}</div>
+            <label class="opt-range ${options.stealAlert ? '' : 'off'}">
+              <span>通達までの遅れ</span>
+              <input type="range" id="in-alert-delay" min="0" max="${CONFIG.stealAlertDelayMaxSec}" step="1" value="${
+                options.stealAlertDelaySec
+              }" ${canEdit && options.stealAlert ? '' : 'disabled'} />
+              <output id="out-alert-delay">${options.stealAlertDelaySec}秒</output>
+            </label>
+            <h3 class="section-title">一般客のしぐさ <small>${
+              options.npcReach
+                ? '一般客が棚の前で、商品を手に取る（手が棚へ伸びて戻る）ことがある'
+                : 'OFF（一般客は手を動かさない）'
+            }</small></h3>
+            <div class="seg-row">${onOffHtml('npcReach', options.npcReach)}</div>
             <h3 class="section-title">ラウンドごとのステージ</h3>
             <div class="set-stages">${this.setStagesHtml(canEdit)}</div>
             <p class="lobby-note dim">${settingsNote}</p>`
@@ -746,7 +793,9 @@ export class Lobby {
           </div>
           <div class="create-details room-settings ${this.settingsOpen ? 'open' : ''}">
             <button class="settings-toggle" id="btn-settings" aria-expanded="${this.settingsOpen}">
-              ${this.settingsOpen ? '▾' : '▸'} くわしい設定 <small>${this.match.sets}ラウンド・${esc(stageNames.join(' / '))}・ダウト: ${DOUBT_RULE_LABELS[doubtRule]}${
+              ${this.settingsOpen ? '▾' : '▸'} くわしい設定 <small>${this.match.sets}ラウンド・${esc(stageNames.join(' / '))}・ダウト: ${DOUBT_RULE_LABELS[doubtRule]}・マーク: ${
+                options.mark ? 'ON' : 'OFF'
+              }・通達: ${options.stealAlert ? `${options.stealAlertDelaySec}秒後` : 'OFF'}・しぐさ: ${options.npcReach ? 'ON' : 'OFF'}${
                 isHost ? '' : '（ホストが決めます）'
               }</small>
             </button>${settingsBody}
@@ -773,7 +822,7 @@ export class Lobby {
           <p>🏪 高額商品を盗みたい <b>${SIDE_MICE}</b> VS それを防ぎたい <b>${SIDE_WATCH}</b>。TEAM PINK と TEAM BLUE の2チーム（各2匹）で、攻守を入れ替えながら戦う</p>
           <p>⏱ 1ターン ${CONFIG.roundTimeSec}秒。第1ターンと第2ターンで攻守を交代し、それを1ラウンドとする（ラウンド数とステージは、ホストがロビーの「くわしい設定」で決める）。各ターンの前に ${CONFIG.planningSec}秒の作戦会議タイム（棚ごとのポイントが載った店内マップを見ながら相談）</p>
           <p>🐭 ${SIDE_MICE}: 一般客に変装して店内へ（変装の色はランダム。一般客も同じ色のどれか）。WASD or 矢印キーで移動。好きな商品棚の近くで「盗む」ボタンを押し続け、${CONFIG.stealTimeSec}秒とどまると盗み成功（ボタンを離すと中断。その間は目立つ！）。出口から持ち出すとその商品のポイントが確定。ただし店の外に出たらそのターンには戻れない（欲張って盗み続けるか、早めに持ち出すかの駆け引き）</p>
-          <p>📹 ${SIDE_WATCH}: 画面左上のカメラマップでカメラ番号をクリック（or 数字キー）して ONLINE⇔OFFLINE 切替（同時 ${CONFIG.maxViewCams}台まで。映像は4分割した画面の残り3区画のモニタに表示）。映像内の怪しいネズミをクリックで「ダウト」（1ターン各 ${CONFIG.doubtsPerRound}回まで）。的中したネズミはポイントを没収されて退場（以降は店内全体を俯瞰で観戦）、一般客なら空振り。ダウト条件が「${DOUBT_RULE_LABELS.thief}」のときは、盗みの最中か商品を持っているネズミだけ的中になり、何も盗んでいないネズミは空振り扱い（ホストがロビーの「くわしい設定」で決める）。ターンは時間切れ、または ${SIDE_MICE} 全員の退場で終了</p>
+          <p>📹 ${SIDE_WATCH}: 画面左上のカメラマップでカメラ番号をクリック（or 数字キー）して ONLINE⇔OFFLINE 切替（同時 ${CONFIG.maxViewCams}台まで。映像は4分割した画面の残り3区画のモニタに表示）。映像内の怪しいネズミをクリックで「ダウト」（1ターン各 ${CONFIG.doubtsPerRound}回まで）。的中したネズミはポイントを没収されて退場（以降は店内全体を俯瞰で観戦）、一般客なら空振り。ダウト条件が「${DOUBT_RULE_LABELS.thief}」のときは、盗みの最中か商品を持っているネズミだけ的中になり、何も盗んでいないネズミは空振り扱い（ホストがロビーの「くわしい設定」で決める）。「マーク」が ON のときは、クリックはマーク（疑わしいネズミの頭上に印を付けるだけ。相方にも見える。もう一度クリックで外す）になり、ダウトはダブルクリック。「万引きの通達」が ON のときは、盗みが成功すると、盗まれた棚の場所が設定した秒数だけ遅れてカメラマップに出る。「一般客のしぐさ」が ON のときは、一般客も棚の前で商品を手に取る（片手が棚へ伸びて戻る）ことがある。ターンは時間切れ、または ${SIDE_MICE} 全員の退場で終了</p>
           <p>💡 ONLINE のカメラは球体が赤く発光し、視野に入っている床が明るくなる（${SIDE_MICE} からも「みられている場所」が分かる）。カメラマップには自分が ON にしたカメラの視野（赤）・相方が ON にしたカメラの視野（青）と死角が表示される（Mキーで表示/非表示）。${SIDE_MICE} は同じマップが左下に常時表示され、自分の位置が分かる。仲間の頭上には名前が出る（監視カメラには映らない）</p>
           <p>🏬 「2フロア」ステージでは東側のスロープで2Fへ上がれる（一般客も行き来する）。出口は1Fのみ。カメラマップは1F・2Fが横に並ぶ</p>
           <p>🏆 ラウンドごとに合計ポイントの多いチームがそのラウンドを獲得。獲得ラウンド数の多いチームの勝ち（同数なら合計ポイント、それも同じなら引き分け）</p>
@@ -813,6 +862,24 @@ export class Lobby {
       this.root.querySelectorAll<HTMLButtonElement>('[data-doubt-rule]').forEach((b) => {
         b.onclick = () => this.setMatch(this.match.sets, this.match.stages, toDoubtRule(b.dataset.doubtRule));
       });
+      this.root.querySelectorAll<HTMLButtonElement>('[data-opt]').forEach((b) => {
+        b.onclick = () =>
+          this.setMatch(this.match.sets, this.match.stages, doubtRule, {
+            ...options,
+            [b.dataset.opt as 'mark' | 'stealAlert' | 'npcReach']: b.dataset.on === '1',
+          });
+      });
+      const delayIn = this.root.querySelector<HTMLInputElement>('#in-alert-delay');
+      const delayOut = this.root.querySelector<HTMLOutputElement>('#out-alert-delay');
+      if (delayIn && delayOut) {
+        // ドラッグ中は表示だけ変え、離したときに書き込む（書き込むと画面を描き直すので、途中で書くとつまみが外れる）
+        delayIn.oninput = () => (delayOut.textContent = `${delayIn.value}秒`);
+        delayIn.onchange = () =>
+          this.setMatch(this.match.sets, this.match.stages, doubtRule, {
+            ...options,
+            stealAlertDelaySec: Number(delayIn.value),
+          });
+      }
       this.root.querySelectorAll<HTMLButtonElement>('.stage-pick').forEach((b) => {
         b.onclick = () => {
           const stages = [...this.match.stages];
@@ -828,6 +895,7 @@ export class Lobby {
       this.net.remove(`rooms/${this.room}/events`);
       this.net.remove(`rooms/${this.room}/pos`);
       this.net.remove(`rooms/${this.room}/cams`);
+      this.net.remove(`rooms/${this.room}/marks`);
       // 移動ログ（ログモニターで再生する）。試合ごとにIDを発行してメタ情報を書き、phase に持ち回る
       const logId = `${this.room}_${Date.now()}`;
       const meta: LogMeta = {
@@ -849,6 +917,7 @@ export class Lobby {
         sets: this.match.sets,
         stages: this.match.stages,
         doubtRule: toDoubtRule(this.match.doubtRule),
+        options: toMatchOptions(this.match.options),
         results: [],
         firstMice,
         seed: Math.floor(Math.random() * 2 ** 31),

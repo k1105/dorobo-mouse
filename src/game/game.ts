@@ -1,8 +1,8 @@
 import * as THREE from 'three';
 import { AVATAR_PALETTE, CONFIG, COLORS } from '../config';
 import type { NetAdapter } from '../net';
-import type { DoubtRule, GameEvent, LogPlayer, PhaseState, PlayerInfo, PosMsg, Role, Round, SetResult, Team } from '../types';
-import { isMouseInRound, logTurnKey, miceTeamOf, setsWon, teamOf, TEAM_LABELS, toDoubtRule } from '../types';
+import type { DoubtRule, GameEvent, LogPlayer, MatchOptions, PhaseState, PlayerInfo, PosMsg, Role, Round, SetResult, Team } from '../types';
+import { isMouseInRound, logTurnKey, miceTeamOf, setsWon, teamOf, TEAM_LABELS, toDoubtRule, toMatchOptions } from '../types';
 import { TurnLogger } from './logger';
 import { pt, roundLabel, sideLabel, SIDE_MICE, turnLabel } from '../ui/text';
 import { mulberry32 } from './rng';
@@ -18,9 +18,11 @@ import {
   makeCapsule,
   animateCapsule,
   animateStealHands,
+  animateReachHand,
   setCapsuleBodyVisible,
   makeNameLabel,
   setCapsuleColor,
+  setCapsuleHighlight,
   UPPER_LAYER,
   UPPER_LAYER_MIN_Y,
   type MoverPos,
@@ -52,6 +54,11 @@ interface RemoteAvatar {
   /** ダウトの空振り（ダウト条件 thief で盗んでいなかった）で赤く光らせる終了時刻(performance.now)。0なら光っていない */
   flashUntil: number;
 }
+
+/** 監視サイドがクリックで指せる相手（一般客 or まんびきサイドのプレイヤー）。key はマークの共有に使う名前 */
+type DoubtTarget =
+  | { kind: 'npc'; idx: number; key: string; mesh: THREE.Group }
+  | { kind: 'player'; pid: string; key: string; mesh: THREE.Group };
 
 /**
  * 1ターン分のゲーム本体。制限時間が経過するとターンが終わり、
@@ -123,6 +130,26 @@ export class Game {
   private myDoubtsUsed = 0;
   /** ダウトの成立条件（phase から。thief なら盗み中 or 商品を持っているプレイヤーだけ成功） */
   private doubtRule: DoubtRule;
+  /** 切り替えできる機能（phase から。マーク・万引きの通達） */
+  private options: MatchOptions;
+  /** 監視サイド: マウスカーソルの位置（ビューポート座標）。モニタの上に無ければ null */
+  private pointer: { x: number; y: number } | null = null;
+  /** 監視サイド: カーソル（照準）が当たっている相手のネズミ。光らせて、足元にリングを出す */
+  private hoverMesh: THREE.Group | null = null;
+  private hoverRing: THREE.Mesh | null = null;
+  /** マーク: 自分が付けた相手 / 相方が付けた相手（DoubtTarget.key）と、頭上に出す印 */
+  private myMarks = new Set<string>();
+  private otherMarks = new Set<string>();
+  private markMeshes = new Map<string, THREE.Mesh>();
+  private markGeo: THREE.BufferGeometry | null = null;
+  private markMatMine: THREE.MeshBasicMaterial | null = null;
+  private markMatOther: THREE.MeshBasicMaterial | null = null;
+  /** マーク機能が ON のときの直前のクリック（同じ相手に続けてクリックしたらダウト） */
+  private lastClick: { key: string; at: number } | null = null;
+  /** 万引きの通達の予約（at = マップに出す時刻。Date.now() 基準） */
+  private stealAlerts: { at: number; spotIdx: number }[] = [];
+  /** 時間切れの「タイムアップ！」を出したか */
+  private timeUpShown = false;
   /** このターンで商品を持っているまんびきサイドのプレイヤーのID（盗んだら入る。脱出・ダウトで退場するので外す必要はない） */
   private carryingMice = new Set<string>();
   /** 盗み中のスポットと開始時刻（ゲーム内時間）。nullなら盗んでいない */
@@ -174,6 +201,7 @@ export class Game {
     this.sets = phase.sets ?? 1;
     this.firstMice = phase.firstMice ?? 'A';
     this.doubtRule = toDoubtRule(phase.doubtRule);
+    this.options = toMatchOptions(phase.options);
     this.myRole = players[net.clientId]?.role ?? 'none';
     this.myTeam = teamOf(this.myRole);
     this.amMouse = this.myRole !== 'none' && isMouseInRound(this.myRole, this.round, this.firstMice);
@@ -295,6 +323,23 @@ export class Game {
       this.camMap = camMap;
       this.renderer.domElement.style.cursor = 'crosshair';
       this.renderer.domElement.addEventListener('click', this.onCanvasClick);
+      this.renderer.domElement.addEventListener('mousemove', this.onCanvasMove);
+      this.renderer.domElement.addEventListener('mouseleave', this.onCanvasLeave);
+      // カーソルが当たっている相手の足元に出すリング（当たり判定とほぼ同じ大きさ）
+      this.hoverRing = new THREE.Mesh(
+        new THREE.RingGeometry(CONFIG.doubtHitRadius + 0.08, CONFIG.doubtHitRadius + 0.24, 32),
+        new THREE.MeshBasicMaterial({ color: 0xffe14a, side: THREE.DoubleSide }),
+      );
+      this.hoverRing.rotation.x = -Math.PI / 2;
+      this.hoverRing.visible = false;
+      this.scene.add(this.hoverRing);
+      // マークの印（頭上で回る逆さの四角錐）。自分のマークは黄色、相方のマークは青
+      this.markGeo = new THREE.ConeGeometry(0.2, 0.42, 4).rotateX(Math.PI);
+      this.markMatMine = new THREE.MeshBasicMaterial({ color: 0xffd21f });
+      this.markMatOther = new THREE.MeshBasicMaterial({ color: 0x4fb3ff });
+      // 前のターンの残りが無いように消してから始める
+      this.net.remove(`rooms/${this.room}/marks/${this.net.clientId}`);
+      this.net.onDisconnectRemove(`rooms/${this.room}/marks/${this.net.clientId}`);
       // どのカメラがオンラインかを全クライアントへ共有（球の発光・視野ハイライト用）し、マップにも反映
       const syncCams = () => {
         camMap.setOnline(cctv.onlineIds(), CONFIG.maxViewCams);
@@ -334,6 +379,9 @@ export class Game {
       this.net.subscribe(`rooms/${room}/phase`, (val) => this.onPhase(val)),
       this.net.subscribe(`rooms/${room}/cams`, (val) => this.onCams(val)),
     );
+    if (this.amCat) {
+      this.unsubs.push(this.net.subscribe(`rooms/${room}/marks`, (val) => this.onMarks(val)));
+    }
 
     this.raf = requestAnimationFrame(this.loop);
   }
@@ -511,6 +559,10 @@ export class Game {
         this.stealCount++;
         this.carryingMice.add(ev.by);
         const item = this.world.spots[ev.spotIdx]?.item;
+        // 万引きの通達: 盗まれた時刻から設定した秒数だけ遅らせて、監視サイドのカメラマップに場所を出す
+        if (this.amCat && this.options.stealAlert) {
+          this.stealAlerts.push({ at: ev.at + this.options.stealAlertDelaySec * 1000, spotIdx: ev.spotIdx });
+        }
         if (ev.by === this.net.clientId) {
           this.myCarrying++;
           this.myCarryingValue += item?.price ?? 0;
@@ -586,6 +638,7 @@ export class Game {
         // ダウトは成功しても回数を消費する
         if (ev.by === this.net.clientId) this.myDoubtsUsed++;
         this.caughtMice.add(ev.mouseId);
+        this.setMark(`p${ev.mouseId}`, false);
         this.checkAllOut(silent);
         const isMe = ev.mouseId === this.net.clientId;
         // 見破られたプレイヤーは所持中の商品を失う（リロード時のイベント再生でも復元されるよう silent でも実行）
@@ -794,6 +847,7 @@ export class Game {
     };
     if (this.phase.stages) carry.stages = this.phase.stages;
     if (this.phase.doubtRule) carry.doubtRule = this.phase.doubtRule;
+    if (this.phase.options) carry.options = this.phase.options;
     if (this.phase.results) carry.results = this.phase.results;
     if (this.phase.logId) carry.logId = this.phase.logId;
     if (this.round === 1) {
@@ -937,21 +991,32 @@ export class Game {
     }
     const camId = this.camMap?.camAt(p.x, p.y) ?? null;
     if (camId !== null) this.cctv.toggleCam(camId);
-    else this.doubtAt(p.x, p.y);
+    else this.clickAt(p.x, p.y);
   }
 
   private doubtsLeft(): number {
     return Math.max(0, CONFIG.doubtsPerRound - this.myDoubtsUsed);
   }
 
-  private onCanvasClick = (e: MouseEvent): void => this.doubtAt(e.clientX, e.clientY);
+  private onCanvasClick = (e: MouseEvent): void => this.clickAt(e.clientX, e.clientY);
 
-  /** 監視サイドのダウト: カメラ映像内のキャラクターをクリック（位置はビューポート座標）→ レイキャストで対象を特定 */
-  private doubtAt(clientX: number, clientY: number): void {
-    if (!this.cctv || this.phase.phase !== 'playing') return;
-    if ((this.phase.round ?? 1) !== this.round) return;
-    const t = this.gameTime();
-    if (t < 0) return;
+  private onCanvasMove = (e: MouseEvent): void => {
+    this.pointer = { x: e.clientX, y: e.clientY };
+  };
+
+  private onCanvasLeave = (): void => {
+    this.pointer = null;
+  };
+
+  /**
+   * 監視サイド: ビューポート座標の位置にいる相手（一般客 or プレイヤー）を返す。ダウト・マーク・ホバーのハイライトで共通に使う。
+   * ネズミのメッシュそのものではなく、体を囲む縦のカプセル（半径 doubtHitRadius）との距離で判定する。
+   * メッシュだと耳の間や首まわりの隙間・輪郭のきわで外れてしまい、遠くのカメラでは数ピクセルの的になるため。
+   * 遠くに小さく映っている相手は、画面上で doubtHitMinPx ピクセルまで半径を広げる。
+   * 体に直接当たっている相手が複数いればカメラに近い方、いなければ中心がカーソルに一番近い相手を選ぶ
+   */
+  private pickTarget(clientX: number, clientY: number): DoubtTarget | null {
+    if (!this.cctv) return null;
     const rect = this.renderer.domElement.getBoundingClientRect();
     const pick = this.cctv.pick(
       clientX - rect.left,
@@ -960,60 +1025,189 @@ export class Game {
       rect.height,
       this.world.cctvCams,
     );
-    if (!pick) return;
+    if (!pick) return null;
     this.raycaster.setFromCamera(pick.ndc, pick.cam);
-    const targets: THREE.Object3D[] = [...this.npcMeshes];
+    const ray = this.raycaster.ray;
+    const R = CONFIG.doubtHitRadius;
+    // カメラからの距離1あたり、モニタの1ピクセルが占める長さ
+    const pxWorld = (2 * Math.tan(THREE.MathUtils.degToRad(pick.cam.fov) / 2)) / pick.height;
+    let best: DoubtTarget | null = null;
+    let bestDirect = false;
+    let bestScore = Infinity;
+    const test = (target: DoubtTarget): void => {
+      const p = target.mesh.position;
+      const foot = p.y - CAPSULE_Y;
+      this.hitA.set(p.x, foot + R, p.z);
+      this.hitB.set(p.x, foot + CONFIG.doubtHitHeight - R, p.z);
+      const d = Math.sqrt(ray.distanceSqToSegment(this.hitA, this.hitB, this.hitOnRay));
+      const depth = this.hitOnRay.distanceTo(ray.origin);
+      const reach = Math.max(R, CONFIG.doubtHitMinPx * pxWorld * depth);
+      if (d > reach) return;
+      const direct = d <= R;
+      const score = direct ? depth : d / reach;
+      if (best && (bestDirect && !direct)) return;
+      if (best && direct === bestDirect && score >= bestScore) return;
+      best = target;
+      bestDirect = direct;
+      bestScore = score;
+    };
+    this.npcMeshes.forEach((mesh, idx) => test({ kind: 'npc', idx, key: `n${idx}`, mesh }));
     // すでに見破られて消えるのを待っているプレイヤーは対象外（二重ダウト防止）
     const now = performance.now();
-    for (const r of this.remotes.values()) {
-      if (r.mesh.visible && now >= r.caughtUntil) targets.push(r.mesh);
+    for (const [pid, r] of this.remotes) {
+      if (r.mesh.visible && now >= r.caughtUntil) test({ kind: 'player', pid, key: `p${pid}`, mesh: r.mesh });
     }
-    // 鼻や耳などのパーツをクリックしても当たるように子も含めて判定し、本体（targets の要素）に戻す
-    const hits = this.raycaster.intersectObjects(targets, true);
-    if (hits.length === 0) return;
-    if (this.doubtsLeft() <= 0) {
-      this.hud.banner('ダウトの残り回数がありません', 'alert');
+    return best;
+  }
+  private hitA = new THREE.Vector3();
+  private hitB = new THREE.Vector3();
+  private hitOnRay = new THREE.Vector3();
+
+  /** いまダウト・マークができる時間帯か（ターン進行中で、時間切れ前） */
+  private canAct(): boolean {
+    if (!this.cctv || this.phase.phase !== 'playing') return false;
+    if ((this.phase.round ?? 1) !== this.round) return false;
+    const t = this.gameTime();
+    return t >= 0 && t < CONFIG.roundTimeSec;
+  }
+
+  /**
+   * 監視サイドのクリック（マウス or ゲームパッドの照準。位置はビューポート座標）。
+   * マーク機能が OFF ならクリックでダウト。ON ならクリックでマークの付け外し、同じ相手に続けてクリック（ダブルクリック）でダウト
+   */
+  private clickAt(clientX: number, clientY: number): void {
+    if (!this.canAct()) return;
+    const target = this.pickTarget(clientX, clientY);
+    if (!target) return;
+    if (!this.options.mark) {
+      this.doubt(target);
       return;
     }
-    let obj: THREE.Object3D = hits[0].object;
-    while (obj.parent && !targets.includes(obj)) obj = obj.parent;
-    for (const [pid, r] of this.remotes) {
-      if (r.mesh === obj) {
-        // ダウト条件 thief: 盗みの最中でも商品を持ってもいないプレイヤーは空振り（回数は消費する）
-        if (this.doubtRule === 'thief' && !r.target?.sway && !this.carryingMice.has(pid)) {
-          this.emitEvent({
-            type: 'miss',
-            by: this.net.clientId,
-            npcIdx: -1,
-            mouseId: pid,
-            round: this.round,
-            set: this.set,
-            at: Date.now(),
-          } satisfies GameEvent);
-          return;
-        }
-        this.emitEvent({
-          type: 'caught',
-          by: this.net.clientId,
-          mouseId: pid,
-          round: this.round,
-          set: this.set,
-          at: Date.now(),
-        } satisfies GameEvent);
-        // ターンは終わらない。見破られた側が caught イベントを受けて退場する
-        return;
-      }
+    const now = performance.now();
+    const last = this.lastClick;
+    if (last && last.key === target.key && now - last.at <= CONFIG.doubleClickMs) {
+      this.lastClick = null;
+      // ダウトした相手のマークは外す（1回目のクリックで付いた分も含めて）
+      if (this.doubt(target)) this.setMark(target.key, false);
+      return;
     }
-    const npcIdx = this.npcMeshes.indexOf(obj as THREE.Group);
-    if (npcIdx >= 0) {
+    this.lastClick = { key: target.key, at: now };
+    this.setMark(target.key, !this.myMarks.has(target.key));
+  }
+
+  /** 監視サイドのダウト。イベントを送ったら true（残り回数が無ければ false） */
+  private doubt(target: DoubtTarget): boolean {
+    if (this.doubtsLeft() <= 0) {
+      this.hud.banner('ダウトの残り回数がありません', 'alert');
+      return false;
+    }
+    if (target.kind === 'npc') {
       this.emitEvent({
         type: 'miss',
         by: this.net.clientId,
-        npcIdx,
+        npcIdx: target.idx,
         round: this.round,
         set: this.set,
         at: Date.now(),
       } satisfies GameEvent);
+      return true;
+    }
+    const pid = target.pid;
+    // ダウト条件 thief: 盗みの最中でも商品を持ってもいないプレイヤーは空振り（回数は消費する）
+    if (this.doubtRule === 'thief' && !this.remotes.get(pid)?.target?.sway && !this.carryingMice.has(pid)) {
+      this.emitEvent({
+        type: 'miss',
+        by: this.net.clientId,
+        npcIdx: -1,
+        mouseId: pid,
+        round: this.round,
+        set: this.set,
+        at: Date.now(),
+      } satisfies GameEvent);
+      return true;
+    }
+    // ターンは終わらない。見破られた側が caught イベントを受けて退場する
+    this.emitEvent({
+      type: 'caught',
+      by: this.net.clientId,
+      mouseId: pid,
+      round: this.round,
+      set: this.set,
+      at: Date.now(),
+    } satisfies GameEvent);
+    return true;
+  }
+
+  // ---- マーク（監視サイド） ----
+
+  /** 自分のマークを付ける／外す。相方にも見えるように部屋へ共有する */
+  private setMark(key: string, on: boolean): void {
+    if (!this.amCat || on === this.myMarks.has(key)) return;
+    if (on) this.myMarks.add(key);
+    else this.myMarks.delete(key);
+    this.net.set(`rooms/${this.room}/marks/${this.net.clientId}`, { keys: [...this.myMarks] });
+    this.syncMarkMeshes();
+  }
+
+  /** 相方（もう1人の監視サイド）が付けたマークの反映 */
+  private onMarks(val: unknown): void {
+    const all = (val ?? {}) as Record<string, { keys?: string[] }>;
+    const others = new Set<string>();
+    for (const [pid, v] of Object.entries(all)) {
+      if (pid === this.net.clientId) continue;
+      for (const key of Object.values(v?.keys ?? {})) others.add(String(key));
+    }
+    this.otherMarks = others;
+    this.syncMarkMeshes();
+  }
+
+  /** マークの key が指すネズミ */
+  private markTarget(key: string): THREE.Group | undefined {
+    return key[0] === 'n' ? this.npcMeshes[Number(key.slice(1))] : this.remotes.get(key.slice(1))?.mesh;
+  }
+
+  /** マークの状態に合わせて頭上の印を作る／消す。自分が付けた相手は黄色、相方だけが付けた相手は青 */
+  private syncMarkMeshes(): void {
+    if (!this.markGeo || !this.markMatMine || !this.markMatOther) return;
+    for (const [key, mesh] of this.markMeshes) {
+      if (this.myMarks.has(key) || this.otherMarks.has(key)) continue;
+      this.scene.remove(mesh); // 形状・マテリアルは共有なので dispose() でまとめて解放する
+      this.markMeshes.delete(key);
+    }
+    for (const key of [...this.myMarks, ...this.otherMarks]) {
+      let mesh = this.markMeshes.get(key);
+      if (!mesh) {
+        mesh = new THREE.Mesh(this.markGeo, this.markMatMine);
+        mesh.visible = false;
+        this.scene.add(mesh);
+        this.markMeshes.set(key, mesh);
+      }
+      mesh.material = this.myMarks.has(key) ? this.markMatMine : this.markMatOther;
+    }
+  }
+
+  /** 監視サイドの毎フレームの表示更新: カーソルが当たっている相手のハイライトと、マークの印の追従 */
+  private updateWatchMarks(active: boolean, dt: number): void {
+    if (!this.cctv || !this.hoverRing) return;
+    const p = active ? (this.cctv.aimPoint() ?? this.pointer) : null;
+    const mesh = (p ? this.pickTarget(p.x, p.y) : null)?.mesh ?? null;
+    if (mesh !== this.hoverMesh) {
+      if (this.hoverMesh) setCapsuleHighlight(this.hoverMesh, false);
+      if (mesh) setCapsuleHighlight(mesh, true);
+      this.hoverMesh = mesh;
+    }
+    this.hoverRing.visible = mesh !== null;
+    if (mesh) this.hoverRing.position.set(mesh.position.x, mesh.position.y - CAPSULE_Y + 0.1, mesh.position.z);
+    for (const [key, mark] of this.markMeshes) {
+      const target = this.markTarget(key);
+      mark.visible = !!target && target.visible;
+      if (!target) continue;
+      mark.position.set(
+        target.position.x,
+        target.position.y - CAPSULE_Y + CONFIG.doubtHitHeight + 0.45,
+        target.position.z,
+      );
+      mark.rotation.y += dt * 3;
     }
   }
 
@@ -1030,8 +1224,10 @@ export class Game {
     const dt = Math.min(0.05, (now - this.lastFrame) / 1000);
     this.lastFrame = now;
     const t = this.gameTime();
-    const playing =
-      this.phase.phase === 'playing' && (this.phase.round ?? 1) === this.round && t >= 0;
+    const inTurn = this.phase.phase === 'playing' && (this.phase.round ?? 1) === this.round && t >= 0;
+    // 時間切れ: 「タイムアップ！」を出している間は操作を止め、表示が終わってからターンを送る
+    const timeUp = inTurn && t >= CONFIG.roundTimeSec;
+    const playing = inTurn && !timeUp;
     this.controls.pollPad();
 
     // ダウト演出中に見えたまま固まる時間。過ぎたら退場（アバターが消えて俯瞰の観戦に切り替わる）
@@ -1139,6 +1335,7 @@ export class Game {
         const flashing = now < this.npcFlashUntil[i];
         setCapsuleColor(mesh, flashing ? 0xff3333 : this.npcColors[i]);
         animateCapsule(mesh, dt, npcLookYaw(this.seed, i, nt));
+        if (this.options.npcReach) this.animateNpcReach(mesh, this.npcSims[i].reachAt(nt), p);
       }
     }
 
@@ -1230,14 +1427,44 @@ export class Game {
       const floorLabel = this.multiFloor() ? `${this.stage.floors[this.base.floor].name} / ` : '';
       this.hud.setInfo(`${floorLabel}盗み: ${this.stealCount} / 所持: ${this.myCarrying}個 (${pt(this.myCarryingValue)})`);
     } else if (this.amCat) {
-      this.hud.setInfo(`ダウト残り: ${this.doubtsLeft()}/${CONFIG.doubtsPerRound}`);
+      this.hud.setInfo(
+        `ダウト残り: ${this.doubtsLeft()}/${CONFIG.doubtsPerRound}${
+          this.options.mark ? ' / クリック: マーク（黄=自分・青=相方）・ダブルクリック: ダウト' : ''
+        }`,
+      );
     } else {
       this.hud.setInfo(`観戦${this.spectateInfo()}`);
     }
 
-    // 時間切れ → ターン送り（通常はホストが書く。ホスト不在に備えて2秒後は誰でも書く）
-    if (playing && remain <= 0 && (this.isHost() || remain <= -2)) {
-      this.advanceRound(`${turnLabel(this.round)}終了！`);
+    // 万引きの通達: 予約した時刻になったら、盗まれた棚の場所をカメラマップに出す
+    if (this.stealAlerts.length > 0 && playing) {
+      const nowMs = Date.now();
+      const showMs = CONFIG.stealAlertShowSec * 1000;
+      const due = this.stealAlerts.filter((a) => nowMs >= a.at);
+      if (due.length > 0) {
+        this.stealAlerts = this.stealAlerts.filter((a) => nowMs < a.at);
+        for (const a of due) {
+          const spot = this.world.spots[a.spotIdx];
+          // 途中から入り直したときなど、表示時間を過ぎた分は出さない
+          if (!spot || nowMs - a.at >= showMs) continue;
+          this.camMap?.addAlert(spot.x, spot.z, spot.floor, showMs - (nowMs - a.at));
+          this.hud.banner('🚨 まんびき発生！カメラマップに場所が出ています', 'alert');
+        }
+      }
+    }
+
+    // 時間切れ → 「タイムアップ！」を全員に表示し、表示が終わったらターン送り
+    // （通常はホストが書く。ホスト不在に備えて2秒後は誰でも書く）
+    if (timeUp) {
+      // 全員退場の演出（ダウト成功・まんびき成功）と重なるときは出さない
+      if (!this.timeUpShown && this.allOutAt === null) {
+        this.hud.showBigText('タイムアップ！', CONFIG.timeUpSec * 1000);
+      }
+      this.timeUpShown = true;
+      const over = -remain - CONFIG.timeUpSec;
+      if (over >= 0 && (this.isHost() || over >= 2)) {
+        this.advanceRound(`${turnLabel(this.round)}終了！`);
+      }
     }
     // まんびきサイド全員が退場（ダウト or 脱出）→ 時間を待たずにターン即終了（第1ターンなら攻守交代、第2ターンならセット終了）
     if (
@@ -1255,6 +1482,8 @@ export class Game {
       this.advanceRound(`${why}${turnLabel(this.round)}終了！`);
     }
 
+    this.updateWatchMarks(playing, dt);
+
     // 描画
     if (inIntro) {
       const u = (t + CONFIG.countdownSec + CONFIG.introSec) / CONFIG.introSec;
@@ -1267,6 +1496,38 @@ export class Game {
       this.renderer.render(this.scene, this.followCam);
     }
   };
+
+  /**
+   * NPC が商品を手に取るしぐさ。近くの棚（npcReachRange 以内）へ片手を伸ばして戻す。近くに棚が無ければ何もしない。
+   * reach は進み具合（NpcSim.reachAt。seed から決まるので全クライアントで同じ動きになる）
+   */
+  private animateNpcReach(mesh: THREE.Group, reach: number, p: { x: number; z: number; ry: number; layer: number }): void {
+    if (reach > 0) {
+      // 一番近い棚の、一番近い点
+      let best: number = CONFIG.npcReachRange;
+      let bx = 0;
+      let bz = 0;
+      for (const s of this.world.mapData.floors[p.layer]?.shelves ?? []) {
+        const dx = Math.max(s.rect.minX, Math.min(s.rect.maxX, p.x)) - p.x;
+        const dz = Math.max(s.rect.minZ, Math.min(s.rect.maxZ, p.z)) - p.z;
+        const d = Math.hypot(dx, dz);
+        if (d > 0.01 && d < best) {
+          best = d;
+          bx = dx / d;
+          bz = dz / d;
+        }
+      }
+      if (best < CONFIG.npcReachRange) {
+        // ワールドの向きをネズミのローカル座標（前方 +z、rotation.y = ry）に直す
+        const cos = Math.cos(p.ry);
+        const sin = Math.sin(p.ry);
+        const length = Math.min(best + 0.15, CONFIG.npcReachLength);
+        animateReachHand(mesh, reach, bx * cos - bz * sin, bx * sin + bz * cos, length);
+        return;
+      }
+    }
+    animateReachHand(mesh, 0, 0, 1, 0);
+  }
 
   private moveWithCollision(dx: number, dz: number): void {
     // 棚・壁との衝突とスロープでのフロア移動はワールド側で処理する
@@ -1345,13 +1606,22 @@ export class Game {
     this.logger?.dispose();
     this.logger = null;
     // 攻守交代・ロビー復帰時に自分のカメラ接続状態を消す（次のターンは新しい監視サイドが書く）
-    if (this.amCat) this.net.remove(`rooms/${this.room}/cams/${this.net.clientId}`);
+    if (this.amCat) {
+      this.net.remove(`rooms/${this.room}/cams/${this.net.clientId}`);
+      this.net.remove(`rooms/${this.room}/marks/${this.net.clientId}`);
+    }
     this.controls.dispose();
     this.hud.dispose();
     this.cctv?.dispose();
     this.camMap?.dispose();
     this.miniMap?.dispose();
     this.renderer.domElement.removeEventListener('click', this.onCanvasClick);
+    this.renderer.domElement.removeEventListener('mousemove', this.onCanvasMove);
+    this.renderer.domElement.removeEventListener('mouseleave', this.onCanvasLeave);
+    // マークの印は付け外しでシーンから出入りするので、共有の形状・マテリアルはここで解放する
+    this.markGeo?.dispose();
+    this.markMatMine?.dispose();
+    this.markMatOther?.dispose();
     window.removeEventListener('resize', this.onResize);
     this.scene.traverse(disposeObject);
     this.scene.clear();

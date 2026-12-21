@@ -35,6 +35,19 @@ export const CONFIG = {
   setOptions: [1, 2, 3, 5] as readonly number[],
   /** ダウト成功演出の表示時間（秒）。この時間が経ってから攻守交代する */
   doubtEffectSec: 2.5,
+  /** 時間切れのときに「タイムアップ！」を表示する時間（秒）。この時間が経ってからターンを終える */
+  timeUpSec: 2.5,
+  /** ダウト・マークの当たり判定: ネズミの体を囲む縦のカプセルの半径と高さ（ネズミの身長は 1.4） */
+  doubtHitRadius: 0.45,
+  doubtHitHeight: 1.4,
+  /** 当たり判定の画面上の最小半径（CSSピクセル）。遠くに小さく映っている相手でもこの大きさまでは当たる */
+  doubtHitMinPx: 14,
+  /** マーク機能が ON のとき、同じ相手へのクリックがこの間隔（ミリ秒）以内に続いたらダブルクリック（ダウト）とみなす */
+  doubleClickMs: 350,
+  /** 万引きの通達: 遅れの既定値と上限（秒。ホストが「くわしい設定」で 0〜上限の間で変える）、マップに出しておく時間（秒） */
+  stealAlertDelaySec: 5,
+  stealAlertDelayMaxSec: 20,
+  stealAlertShowSec: 6,
   /** 追従カメラの視野角（度） */
   followFov: 60,
   /** 一人称（まんびき目線）カメラの視野角（度） */
@@ -62,6 +75,14 @@ export const CONFIG = {
   npcLookSec: 2.4,
   npcLookYawMin: 0.6,
   npcLookYawMax: 1.0,
+  /**
+   * NPC が商品を手に取るしぐさ（片手が棚へ伸びて戻る。「くわしい設定」で ON のときだけ）:
+   * 棚の前で立ち止まったときにやる確率、1 回の長さ（秒）、手が届く棚までの距離の上限、手を伸ばす長さの上限
+   */
+  npcReachChance: 0.6,
+  npcReachSec: 1.4,
+  npcReachRange: 2.0,
+  npcReachLength: 0.85,
   /** 監視サイドのゲームパッド照準カーソルの最高速度（スティックを倒しきったときに1秒で進む距離。画面の高さ=1） */
   padAimSpeed: 0.9,
 } as const;

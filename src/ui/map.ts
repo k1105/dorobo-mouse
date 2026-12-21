@@ -297,6 +297,10 @@ export class CamMapView {
   /** マップを描いたときの body の大きさ（CSSピクセル）。setBounds で区画が決まるまでは仮の大きさ */
   private fitW = 480;
   private fitH = 360;
+  /** キャンバスと同じ大きさの入れ物。万引きの通達のマーカーをマップの座標で重ねる */
+  private stage: HTMLDivElement;
+  /** 表示中の万引きの通達（マップを描き直したら位置を合わせ直す） */
+  private alerts: { x: number; z: number; floor: number; el: HTMLDivElement; timer: number }[] = [];
 
   constructor(parent: HTMLElement, data: MapData, onCamClick: (camId: number) => void) {
     this.data = data;
@@ -312,7 +316,10 @@ export class CamMapView {
     this.body = document.createElement('div');
     this.body.className = 'cam-map-body';
     this.canvas = document.createElement('canvas');
-    this.body.appendChild(this.canvas);
+    this.stage = document.createElement('div');
+    this.stage.className = 'cam-map-stage';
+    this.stage.appendChild(this.canvas);
+    this.body.appendChild(this.stage);
     this.root.appendChild(this.body);
     parent.appendChild(this.root);
     this.map = this.redraw();
@@ -328,10 +335,39 @@ export class CamMapView {
   }
 
   private redraw(): MapCanvas {
-    return drawMap(this.canvas, this.data, this.fitW, {
+    const map = drawMap(this.canvas, this.data, this.fitW, {
       online: { mine: this.online, others: this.others },
       maxH: this.fitH,
     });
+    for (const a of this.alerts) {
+      a.el.style.left = `${map.tx(a.x, a.floor)}px`;
+      a.el.style.top = `${map.tz(a.z, a.floor)}px`;
+    }
+    return map;
+  }
+
+  /**
+   * 万引きの通達: 盗まれた棚の場所（ワールド座標とフロア）に、ms ミリ秒のあいだ点滅するマーカーを出す。
+   * マーカーはクリックを通すので、下のカメラ番号はそのまま押せる
+   */
+  addAlert(x: number, z: number, floor: number, ms: number): void {
+    const el = document.createElement('div');
+    el.className = 'cam-map-alert';
+    el.textContent = '!';
+    el.style.left = `${this.map.tx(x, floor)}px`;
+    el.style.top = `${this.map.tz(z, floor)}px`;
+    this.stage.appendChild(el);
+    const alert = {
+      x,
+      z,
+      floor,
+      el,
+      timer: window.setTimeout(() => {
+        el.remove();
+        this.alerts = this.alerts.filter((a) => a !== alert);
+      }, ms),
+    };
+    this.alerts.push(alert);
   }
 
   /** パネルを置く範囲（4分割の左上の区画。親要素内のCSSピクセル）を設定し、マップをその中に収まる大きさで描き直す */
@@ -414,6 +450,8 @@ export class CamMapView {
   }
 
   dispose(): void {
+    for (const a of this.alerts) window.clearTimeout(a.timer);
+    this.alerts = [];
     this.root.remove();
   }
 }

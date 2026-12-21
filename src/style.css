@@ -776,6 +776,28 @@ body,
 .room-settings .seg-row {
   justify-content: flex-start;
 }
+/* 「くわしい設定」内のスライダー（万引きの通達までの遅れ） */
+.opt-range {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 14px;
+  color: #d6dbe4;
+}
+.opt-range input[type='range'] {
+  flex: 1;
+  max-width: 320px;
+  accent-color: #ffb300;
+}
+.opt-range output {
+  min-width: 3.5em;
+  font-weight: 800;
+  color: #ffb300;
+  font-variant-numeric: tabular-nums;
+}
+.opt-range.off {
+  opacity: 0.45;
+}
 
 /* ステージ選択と開始（右） */
 .side-col {
@@ -1990,6 +2012,41 @@ body,
   display: block;
   flex: none;
   border-radius: 6px;
+}
+/* キャンバスと同じ大きさの入れ物（万引きの通達のマーカーをマップの座標で重ねる） */
+.cam-map-stage {
+  position: relative;
+  flex: none;
+}
+/* 万引きの通達: 盗まれた棚の場所に出す点滅マーカー（位置は CamMapView が left/top で指定。クリックは下のマップへ通す） */
+.cam-map-alert {
+  position: absolute;
+  width: 34px;
+  height: 34px;
+  margin: -17px 0 0 -17px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 3px solid #ff3b3b;
+  border-radius: 50%;
+  background: rgba(255, 59, 59, 0.35);
+  box-shadow: 0 0 14px rgba(255, 59, 59, 0.9);
+  color: #fff;
+  font-size: 18px;
+  font-weight: 900;
+  text-shadow: 0 1px 2px #000;
+  pointer-events: none;
+  animation: cam-alert-pulse 0.8s ease-in-out infinite;
+}
+@keyframes cam-alert-pulse {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.35);
+  }
 }
 
 .cam-map.intro-hidden {

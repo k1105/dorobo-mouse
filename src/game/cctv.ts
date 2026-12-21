@@ -262,14 +262,15 @@ export class CctvView {
     _w: number,
     _h: number,
     cams: THREE.PerspectiveCamera[],
-  ): { cam: THREE.PerspectiveCamera; ndc: THREE.Vector2 } | null {
+  ): { cam: THREE.PerspectiveCamera; ndc: THREE.Vector2; height: number } | null {
     const i = this.slotAt(px, py);
     if (i < 0) return null;
     const camId = this.slots[i];
     if (camId === null) return null;
     const r = this.cellRect(i);
     const ndc = new THREE.Vector2(((px - r.x) / r.w) * 2 - 1, -(((py - r.y) / r.h) * 2 - 1));
-    return { cam: cams[camId], ndc };
+    // height はモニタの高さ（CSSピクセル）。当たり判定の「画面上の最小半径」を距離に換算するのに使う
+    return { cam: cams[camId], ndc, height: r.h };
   }
 
   /** 画面サイズとHUDバーの高さから4分割の区画を決める。変化があれば true */
