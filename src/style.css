@@ -301,6 +301,13 @@ body,
   width: min(100vw, calc((100vh - 76px) * 16 / 9));
   aspect-ratio: 16 / 9;
 }
+/* 操作説明（作戦会議タイムの前の静止画1枚。画面いっぱい） */
+.howto-img {
+  display: block;
+  width: min(100vw, calc(100vh * 16 / 9));
+  aspect-ratio: 16 / 9;
+  object-fit: contain;
+}
 .intro-nav {
   height: 76px;
   padding-bottom: 12px;

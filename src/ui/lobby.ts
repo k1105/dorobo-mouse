@@ -6,6 +6,7 @@ import {
   isMouseInRound,
   miceTeamOf,
   isStalePhase,
+  planningUntil,
   rolesOfTeam,
   TEAM_LABELS,
   TEAM_NAMES,
@@ -28,6 +29,8 @@ import intro2Url from '../assets/title/intro_2.jpg';
 import intro3Url from '../assets/title/intro_3.jpg';
 import intro4Url from '../assets/title/intro_4.jpg';
 import intro5Url from '../assets/title/intro_5.jpg';
+import howtoMiceUrl from '../assets/howto/howto_mice.svg';
+import howtoWatchUrl from '../assets/howto/howto_watch.svg';
 import { StrategyMapView } from './map';
 import { roundLabel, sideLabel, SIDE_MICE, SIDE_WATCH, turnLabel } from './text';
 
@@ -157,9 +160,12 @@ export class Lobby {
     else if (this.screen === 'intro') this.renderIntro();
     else if (this.screen === 'name') this.renderName();
     else if (this.screen === 'rooms') this.renderRooms();
-    else if (this.phase.phase === 'planning' && !isStalePhase(this.phase)) this.renderPlanning();
+    else if (this.phase.phase === 'planning' && !isStalePhase(this.phase)) {
+      if (this.inHowto()) this.renderHowto();
+      else this.renderPlanning();
+    }
     else this.renderRoom();
-    if (this.screen !== 'room' || this.phase.phase !== 'planning') this.destroyStrategyMap();
+    if (this.screen !== 'room' || this.phase.phase !== 'planning' || this.inHowto()) this.destroyStrategyMap();
   }
 
   private modeLabel(): string {
@@ -705,6 +711,9 @@ export class Lobby {
             }>${v ? 'ON' : 'OFF'}</button>`,
         )
         .join('');
+    /** 数値の設定（マーク）の表示 */
+    const optNumLabel = (name: 'markSec' | 'markMax', v: number): string =>
+      name === 'markMax' ? `${v}人` : v > 0 ? `${v}秒` : '外れない';
     const settingsNote = canEdit
       ? '🛠 は自作ステージ。タイトル画面の「ステージエディタ」で作ったものがここに出ます'
       : isHost
@@ -740,6 +749,20 @@ export class Lobby {
                 : `OFF（${SIDE_WATCH}はクリックでダウト）`
             }</small></h3>
             <div class="seg-row">${onOffHtml('mark', options.mark)}</div>
+            <label class="opt-range ${options.mark ? '' : 'off'}">
+              <span>マークが外れるまで</span>
+              <input type="range" data-opt-num="markSec" min="0" max="${CONFIG.markSecMax}" step="1" value="${
+                options.markSec
+              }" ${canEdit && options.mark ? '' : 'disabled'} />
+              <output>${optNumLabel('markSec', options.markSec)}</output>
+            </label>
+            <label class="opt-range ${options.mark ? '' : 'off'}">
+              <span>マークできる人数（1人につき）</span>
+              <input type="range" data-opt-num="markMax" min="1" max="${CONFIG.markMaxLimit}" step="1" value="${
+                options.markMax
+              }" ${canEdit && options.mark ? '' : 'disabled'} />
+              <output>${optNumLabel('markMax', options.markMax)}</output>
+            </label>
             <h3 class="section-title">万引きの通達 <small>${
               options.stealAlert
                 ? `盗みが成功すると、盗まれた棚の場所が遅れて${SIDE_WATCH}のカメラマップに出る`
@@ -794,7 +817,7 @@ export class Lobby {
           <div class="create-details room-settings ${this.settingsOpen ? 'open' : ''}">
             <button class="settings-toggle" id="btn-settings" aria-expanded="${this.settingsOpen}">
               ${this.settingsOpen ? '▾' : '▸'} くわしい設定 <small>${this.match.sets}ラウンド・${esc(stageNames.join(' / '))}・ダウト: ${DOUBT_RULE_LABELS[doubtRule]}・マーク: ${
-                options.mark ? 'ON' : 'OFF'
+                options.mark ? `${options.markMax}人・${options.markSec > 0 ? `${options.markSec}秒` : '外れない'}` : 'OFF'
               }・通達: ${options.stealAlert ? `${options.stealAlertDelaySec}秒後` : 'OFF'}・しぐさ: ${options.npcReach ? 'ON' : 'OFF'}${
                 isHost ? '' : '（ホストが決めます）'
               }</small>
@@ -805,7 +828,7 @@ export class Lobby {
           <div class="room-footer-inner">
             <div class="status-block">
               <span class="status-line">${status}${!isHost && !busy ? '。ホストの START を待っています' : ''}</span>
-              <span class="status-line dim">START すると ${CONFIG.planningSec}秒の作戦会議タイム → フィールド紹介 → 3・2・1 で第1ターンが始まります</span>
+              <span class="status-line dim">START すると 操作説明 → ${CONFIG.planningSec}秒の作戦会議タイム → フィールド紹介 → 3・2・1 で第1ターンが始まります</span>
             </div>
             ${
               isHost && !busy
@@ -822,7 +845,7 @@ export class Lobby {
           <p>🏪 高額商品を盗みたい <b>${SIDE_MICE}</b> VS それを防ぎたい <b>${SIDE_WATCH}</b>。TEAM PINK と TEAM BLUE の2チーム（各2匹）で、攻守を入れ替えながら戦う</p>
           <p>⏱ 1ターン ${CONFIG.roundTimeSec}秒。第1ターンと第2ターンで攻守を交代し、それを1ラウンドとする（ラウンド数とステージは、ホストがロビーの「くわしい設定」で決める）。各ターンの前に ${CONFIG.planningSec}秒の作戦会議タイム（棚ごとのポイントが載った店内マップを見ながら相談）</p>
           <p>🐭 ${SIDE_MICE}: 一般客に変装して店内へ（変装の色はランダム。一般客も同じ色のどれか）。WASD or 矢印キーで移動。好きな商品棚の近くで「盗む」ボタンを押し続け、${CONFIG.stealTimeSec}秒とどまると盗み成功（ボタンを離すと中断。その間は目立つ！）。出口から持ち出すとその商品のポイントが確定。ただし店の外に出たらそのターンには戻れない（欲張って盗み続けるか、早めに持ち出すかの駆け引き）</p>
-          <p>📹 ${SIDE_WATCH}: 画面左上のカメラマップでカメラ番号をクリック（or 数字キー）して ONLINE⇔OFFLINE 切替（同時 ${CONFIG.maxViewCams}台まで。映像は4分割した画面の残り3区画のモニタに表示）。映像内の怪しいネズミをクリックで「ダウト」（1ターン各 ${CONFIG.doubtsPerRound}回まで）。的中したネズミはポイントを没収されて退場（以降は店内全体を俯瞰で観戦）、一般客なら空振り。ダウト条件が「${DOUBT_RULE_LABELS.thief}」のときは、盗みの最中か商品を持っているネズミだけ的中になり、何も盗んでいないネズミは空振り扱い（ホストがロビーの「くわしい設定」で決める）。「マーク」が ON のときは、クリックはマーク（疑わしいネズミの頭上に印を付けるだけ。相方にも見える。もう一度クリックで外す）になり、ダウトはダブルクリック。「万引きの通達」が ON のときは、盗みが成功すると、盗まれた棚の場所が設定した秒数だけ遅れてカメラマップに出る。「一般客のしぐさ」が ON のときは、一般客も棚の前で商品を手に取る（片手が棚へ伸びて戻る）ことがある。ターンは時間切れ、または ${SIDE_MICE} 全員の退場で終了</p>
+          <p>📹 ${SIDE_WATCH}: 画面左上のカメラマップでカメラ番号をクリック（or 数字キー）して ONLINE⇔OFFLINE 切替（同時 ${CONFIG.maxViewCams}台まで。映像は4分割した画面の残り3区画のモニタに表示）。映像内の怪しいネズミをクリックで「ダウト」（1ターン各 ${CONFIG.doubtsPerRound}回まで）。的中したネズミはポイントを没収されて退場（以降は店内全体を俯瞰で観戦）、一般客なら空振り。ダウト条件が「${DOUBT_RULE_LABELS.thief}」のときは、盗みの最中か商品を持っているネズミだけ的中になり、何も盗んでいないネズミは空振り扱い（ホストがロビーの「くわしい設定」で決める）。「マーク」が ON のときは、クリックはマーク（疑わしいネズミの頭上に印を付けるだけ。相方にも見える。もう一度クリックで外す。同時にマークできる人数と、自動で外れるまでの時間は「くわしい設定」で決める）になり、ダウトはダブルクリック。「万引きの通達」が ON のときは、盗みが成功すると、盗まれた棚の場所が設定した秒数だけ遅れてカメラマップに出る。「一般客のしぐさ」が ON のときは、一般客も棚の前で商品を手に取る（片手が棚へ伸びて戻る）ことがある。ターンは時間切れ、または ${SIDE_MICE} 全員の退場で終了</p>
           <p>💡 ONLINE のカメラは球体が赤く発光し、視野に入っている床が明るくなる（${SIDE_MICE} からも「みられている場所」が分かる）。カメラマップには自分が ON にしたカメラの視野（赤）・相方が ON にしたカメラの視野（青）と死角が表示される（Mキーで表示/非表示）。${SIDE_MICE} は同じマップが左下に常時表示され、自分の位置が分かる。仲間の頭上には名前が出る（監視カメラには映らない）</p>
           <p>🏬 「2フロア」ステージでは東側のスロープで2Fへ上がれる（一般客も行き来する）。出口は1Fのみ。カメラマップは1F・2Fが横に並ぶ</p>
           <p>🏆 ラウンドごとに合計ポイントの多いチームがそのラウンドを獲得。獲得ラウンド数の多いチームの勝ち（同数なら合計ポイント、それも同じなら引き分け）</p>
@@ -868,6 +891,16 @@ export class Lobby {
             ...options,
             [b.dataset.opt as 'mark' | 'stealAlert' | 'npcReach']: b.dataset.on === '1',
           });
+      });
+      this.root.querySelectorAll<HTMLInputElement>('[data-opt-num]').forEach((input) => {
+        const name = input.dataset.optNum as 'markSec' | 'markMax';
+        const out = input.parentElement?.querySelector('output');
+        // ドラッグ中は表示だけ変え、離したときに書き込む（通達までの遅れと同じ）
+        input.oninput = () => {
+          if (out) out.textContent = optNumLabel(name, Number(input.value));
+        };
+        input.onchange = () =>
+          this.setMatch(this.match.sets, this.match.stages, doubtRule, { ...options, [name]: Number(input.value) });
       });
       const delayIn = this.root.querySelector<HTMLInputElement>('#in-alert-delay');
       const delayOut = this.root.querySelector<HTMLOutputElement>('#out-alert-delay');
@@ -921,7 +954,7 @@ export class Lobby {
         results: [],
         firstMice,
         seed: Math.floor(Math.random() * 2 ** 31),
-        until: Date.now() + CONFIG.planningSec * 1000,
+        until: planningUntil(),
         stage: this.match.stages[0],
         note: this.match.sets > 1 ? roundLabel(1) : '',
         logId,
@@ -997,6 +1030,37 @@ export class Lobby {
   private destroyStrategyMap(): void {
     this.strategyMap?.view.dispose();
     this.strategyMap = null;
+  }
+
+  /** 作戦会議フェーズの先頭の操作説明の時間帯か（チームに入っている人だけ。観戦はそのまま作戦会議の画面） */
+  private inHowto(): boolean {
+    if (this.phase.phase !== 'planning' || !this.phase.until) return false;
+    if (!teamOf(this.players[this.net.clientId]?.role ?? 'none')) return false;
+    return this.phase.until - Date.now() > CONFIG.planningSec * 1000;
+  }
+
+  /**
+   * 操作説明（作戦会議タイムの前）。そのターンの自分のサイド用の静止画を1枚出し、時間になったら作戦会議の画面へ進む
+   */
+  private renderHowto(): void {
+    const me = this.players[this.net.clientId];
+    const isThief = !!me && isMouseInRound(me.role, this.phase.round ?? 1, this.phase.firstMice ?? 'A');
+    this.destroyPreview();
+    const src = isThief ? howtoMiceUrl : howtoWatchUrl;
+    // 同じ絵を出している間は描き直さない（プレイヤー情報の更新などで何度も呼ばれる）
+    if (this.root.querySelector<HTMLImageElement>('.howto-img')?.dataset.src !== src) {
+      this.root.innerHTML = `
+        <div class="scr scr-intro scr-howto">
+          <img class="howto-img" data-src="${src}" src="${src}" alt="${isThief ? SIDE_MICE : SIDE_WATCH}の操作説明">
+        </div>
+      `;
+    }
+    window.clearInterval(this.timerId);
+    this.timerId = window.setInterval(() => {
+      if (this.inHowto()) return;
+      window.clearInterval(this.timerId);
+      this.render();
+    }, 100);
   }
 
   /**

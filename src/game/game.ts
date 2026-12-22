@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { AVATAR_PALETTE, CONFIG, COLORS } from '../config';
 import type { NetAdapter } from '../net';
 import type { DoubtRule, GameEvent, LogPlayer, MatchOptions, PhaseState, PlayerInfo, PosMsg, Role, Round, SetResult, Team } from '../types';
-import { isMouseInRound, logTurnKey, miceTeamOf, setsWon, teamOf, TEAM_LABELS, toDoubtRule, toMatchOptions } from '../types';
+import { isMouseInRound, logTurnKey, miceTeamOf, planningUntil, setsWon, teamOf, TEAM_LABELS, toDoubtRule, toMatchOptions } from '../types';
 import { TurnLogger } from './logger';
 import { pt, roundLabel, sideLabel, SIDE_MICE, turnLabel } from '../ui/text';
 import { mulberry32 } from './rng';
@@ -137,8 +137,8 @@ export class Game {
   /** 監視サイド: カーソル（照準）が当たっている相手のネズミ。光らせて、足元にリングを出す */
   private hoverMesh: THREE.Group | null = null;
   private hoverRing: THREE.Mesh | null = null;
-  /** マーク: 自分が付けた相手 / 相方が付けた相手（DoubtTarget.key）と、頭上に出す印 */
-  private myMarks = new Set<string>();
+  /** マーク: 自分が付けた相手（DoubtTarget.key → 自動で外れる時刻。performance.now() 基準、外れないなら Infinity。古い順） / 相方が付けた相手と、頭上に出す印 */
+  private myMarks = new Map<string, number>();
   private otherMarks = new Set<string>();
   private markMeshes = new Map<string, THREE.Mesh>();
   private markGeo: THREE.BufferGeometry | null = null;
@@ -859,7 +859,7 @@ export class Game {
         phase: 'planning',
         round: 2,
         seed: Math.floor(Math.random() * 2 ** 31),
-        until: Date.now() + CONFIG.planningSec * 1000,
+        until: planningUntil(),
         note: `${reasonText} — 攻守交代！`,
       } satisfies PhaseState);
       return;
@@ -1140,13 +1140,39 @@ export class Game {
 
   // ---- マーク（監視サイド） ----
 
-  /** 自分のマークを付ける／外す。相方にも見えるように部屋へ共有する */
+  /** 自分のマークを付ける／外す。相方にも見えるように部屋へ共有する。人数の上限を超える分は古いマークから外す */
   private setMark(key: string, on: boolean): void {
     if (!this.amCat || on === this.myMarks.has(key)) return;
-    if (on) this.myMarks.add(key);
-    else this.myMarks.delete(key);
-    this.net.set(`rooms/${this.room}/marks/${this.net.clientId}`, { keys: [...this.myMarks] });
+    if (on) {
+      while (this.myMarks.size >= this.options.markMax) {
+        const oldest = this.myMarks.keys().next();
+        if (oldest.done) break;
+        this.myMarks.delete(oldest.value);
+      }
+      const sec = this.options.markSec;
+      this.myMarks.set(key, sec > 0 ? performance.now() + sec * 1000 : Infinity);
+    } else {
+      this.myMarks.delete(key);
+    }
+    this.publishMarks();
+  }
+
+  /** 自分のマークの一覧を部屋へ書き、頭上の印を合わせる */
+  private publishMarks(): void {
+    this.net.set(`rooms/${this.room}/marks/${this.net.clientId}`, { keys: [...this.myMarks.keys()] });
     this.syncMarkMeshes();
+  }
+
+  /** 時間が経った自分のマークを外す（毎フレーム） */
+  private expireMarks(): void {
+    const now = performance.now();
+    let changed = false;
+    for (const [key, until] of this.myMarks) {
+      if (now < until) continue;
+      this.myMarks.delete(key);
+      changed = true;
+    }
+    if (changed) this.publishMarks();
   }
 
   /** 相方（もう1人の監視サイド）が付けたマークの反映 */
@@ -1174,7 +1200,7 @@ export class Game {
       this.scene.remove(mesh); // 形状・マテリアルは共有なので dispose() でまとめて解放する
       this.markMeshes.delete(key);
     }
-    for (const key of [...this.myMarks, ...this.otherMarks]) {
+    for (const key of [...this.myMarks.keys(), ...this.otherMarks]) {
       let mesh = this.markMeshes.get(key);
       if (!mesh) {
         mesh = new THREE.Mesh(this.markGeo, this.markMatMine);
@@ -1189,6 +1215,7 @@ export class Game {
   /** 監視サイドの毎フレームの表示更新: カーソルが当たっている相手のハイライトと、マークの印の追従 */
   private updateWatchMarks(active: boolean, dt: number): void {
     if (!this.cctv || !this.hoverRing) return;
+    this.expireMarks();
     const p = active ? (this.cctv.aimPoint() ?? this.pointer) : null;
     const mesh = (p ? this.pickTarget(p.x, p.y) : null)?.mesh ?? null;
     if (mesh !== this.hoverMesh) {

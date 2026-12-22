@@ -58,6 +58,10 @@ export function toDoubtRule(v: unknown): DoubtRule {
 export interface MatchOptions {
   /** マーク: 監視サイドはクリックでマーク（疑わしい相手に印を付ける）、ダブルクリックでダウト。OFF ならクリックでダウト */
   mark: boolean;
+  /** マークが自動で外れるまでの時間（秒。0〜CONFIG.markSecMax。0 なら時間では外れない） */
+  markSec: number;
+  /** 監視サイド1人が同時にマークできる人数（1〜CONFIG.markMaxLimit）。超えたら古いマークから外れる */
+  markMax: number;
   /** 万引きの通達: 盗みが成功した棚の場所を、遅れて監視サイドのカメラマップに出す */
   stealAlert: boolean;
   /** 万引きの通達までの遅れ（秒。0〜CONFIG.stealAlertDelayMaxSec） */
@@ -70,8 +74,14 @@ export interface MatchOptions {
 export function toMatchOptions(v: unknown): MatchOptions {
   const o = (v ?? {}) as Partial<Record<keyof MatchOptions, unknown>>;
   const delay = Number(o.stealAlertDelaySec);
+  const markSec = Number(o.markSec);
+  const markMax = Number(o.markMax);
   return {
     mark: o.mark === true,
+    markSec: Number.isFinite(markSec) ? Math.max(0, Math.min(CONFIG.markSecMax, markSec)) : CONFIG.markSec,
+    markMax: Number.isFinite(markMax)
+      ? Math.max(1, Math.min(CONFIG.markMaxLimit, Math.round(markMax)))
+      : CONFIG.markMax,
     stealAlert: o.stealAlert === true,
     stealAlertDelaySec: Number.isFinite(delay)
       ? Math.max(0, Math.min(CONFIG.stealAlertDelayMaxSec, delay))
@@ -149,7 +159,7 @@ export function setsWon(results: readonly SetResult[]): { a: number; b: number }
 
 export interface PhaseState {
   /**
-   * lobby: ロビー / planning: 作戦会議タイム（until まで。各ターンの前） /
+   * lobby: ロビー / planning: 作戦会議タイム（until まで。各ターンの前。先頭の CONFIG.howtoSec 秒は操作説明の静止画） /
    * playing: ターン進行中（startAt から。開始前にフィールドインサート＋カウントダウン） /
    * setEnd: セット終了のリザルト表示（until まで。次のセットがある場合） / ended: 試合終了（最終成績 → セレモニー）
    */
@@ -190,6 +200,11 @@ export interface PhaseState {
  * 進行中の試合なら1ターンの時間内に必ず phase が書き換わる（startAt が更新される）ので、
  * それより十分古い startAt の 'playing' は途中で全員が抜けた試合とみなしてロビー扱いにする
  */
+/** 作戦会議フェーズの終了時刻（いまから。先頭の操作説明の時間を含む） */
+export function planningUntil(): number {
+  return Date.now() + (CONFIG.howtoSec + CONFIG.planningSec) * 1000;
+}
+
 export function isStalePhase(phase: PhaseState): boolean {
   if (phase.phase === 'planning' || phase.phase === 'setEnd') {
     return !!phase.until && Date.now() - phase.until > 30 * 1000;

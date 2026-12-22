@@ -10,7 +10,7 @@ import { LogMonitor } from './ui/monitor';
 import { ModuleCatalog } from './ui/moduleCatalog';
 import { PadNav } from './ui/padnav';
 import { CONFIG } from './config';
-import { isStalePhase, miceTeamOf, type PhaseState } from './types';
+import { isStalePhase, miceTeamOf, planningUntil, type PhaseState } from './types';
 import { roundLabel } from './ui/text';
 
 async function boot(): Promise<void> {
@@ -168,7 +168,7 @@ async function boot(): Promise<void> {
         round: 1,
         set: nextSet,
         seed: Math.floor(Math.random() * 2 ** 31),
-        until: Date.now() + CONFIG.planningSec * 1000,
+        until: planningUntil(),
         note: roundLabel(nextSet),
       };
       if (stage) next.stage = stage;
